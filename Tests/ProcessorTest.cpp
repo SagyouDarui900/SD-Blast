@@ -1,8 +1,11 @@
 // SD-Blast processor end-to-end tests (JUCE console app + CTest).
-// Covers: null test (Mix 0%, 1x and 2x oversampling), safety
-// ceiling (1x and 2x), sub-protect, Auto-Gain accuracy, Macro link /
-// unlink, preset application, bypass, state save/restore
-// (parameters + theme), non-finite input guard.
+// Covers: null test (Mix 0%, 1x/2x/4x oversampling x 100 Hz/1 kHz/
+// 5 kHz, below -90 dBFS, plus Mix 0% with Input Drive +6 dB, which
+// must leave the raw Dry unchanged), safety ceiling (1x and 2x),
+// sub-protect, Auto-Gain accuracy, Macro link / unlink, preset
+// application, bypass, state save/restore (parameters + theme),
+// non-finite input guard, editor layout and state restore with
+// the editor open.
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <cmath>
 #include <cstdlib>
@@ -175,6 +178,93 @@ void testNullMixZero2x()
     testNullMixZeroOversampled(1, "2x", 1000.0);
     testNullMixZeroOversampled(2, "4x", 100.0);
     testNullMixZeroOversampled(2, "4x", 1000.0);
+}
+
+void testNullMixZeroAll()
+{
+    // Dry is never oversampled: it stays at the base rate and is
+    // delayed by the integer wet latency only. The oversampler runs
+    // with integer latency, so Mix 0% must be a sample-accurate null
+    // at every oversampling factor and every frequency (spec 9.1:
+    // residual below -90 dBFS). Compare output[n] with input[n -
+    // latency], where latency is the value reported to the host.
+    const float osChoices[] = { 0.0f, 1.0f, 2.0f }; // 1x, 2x, 4x
+    const double freqs[] = { 100.0, 1000.0, 5000.0 };
+    for (float osChoice : osChoices)
+    {
+        for (double freq : freqs)
+        {
+            SDBlastAudioProcessor proc;
+            proc.prepareToPlay(kSampleRate, 512);
+            setCleanDefaults(proc);
+            setParam(proc, "oversampling", osChoice);
+            setParam(proc, "warm_drive", 100.0f);
+            setParam(proc, "hard_drive", 100.0f);
+            setParam(proc, "comp_amount", 100.0f);
+            setParam(proc, "mix", 0.0f);
+
+            juce::AudioBuffer<float> buffer(2, 512);
+            juce::MidiBuffer midi;
+            std::vector<float> inHist, outHist;
+            double phase = 0.0;
+            for (int b = 0; b < 16; ++b)
+            {
+                fillSinePhase(buffer, 0.5f, freq, phase);
+                for (int i = 0; i < 512; ++i)
+                    inHist.push_back(buffer.getSample(0, i));
+                proc.processBlock(buffer, midi);
+                for (int i = 0; i < 512; ++i)
+                    outHist.push_back(buffer.getSample(0, i));
+            }
+            const int latency = proc.getLatencySamples();
+            if (osChoice == 0.0f)
+                CHECK(latency == 0);
+            else
+                CHECK(latency > 0);
+            float maxDiff = 0.0f;
+            for (size_t n = 4096; n < outHist.size(); ++n)
+                maxDiff = std::max(maxDiff, std::abs(outHist[n]
+                    - inHist[n - static_cast<size_t>(latency)]));
+            const float dbfs = 20.0f * std::log10(std::max(maxDiff, 1e-9f));
+            std::cout << "  Mix 0% OS " << (osChoice == 0.0f ? "1x" : osChoice == 1.0f ? "2x" : "4x")
+                      << " " << freq << " Hz: latency " << latency << " samples, max residual "
+                      << maxDiff << " (" << dbfs << " dBFS)\n";
+            CHECK(maxDiff < 3.16e-5f); // -90 dBFS
+        }
+    }
+    std::cout << "  [OK] null test at Mix 0%, 1x/2x/4x x 100 Hz/1 kHz/5 kHz (below -90 dBFS)\n";
+}
+
+void testNullMixZeroInputDrive()
+{
+    // Dry is the raw input (before the input gain), so Input Drive
+    // affects the Wet path only: Mix 0% returns the input unchanged
+    // even with Input Drive +6 dB. This locks in the Dry definition
+    // adopted in the 2026-12-05 merge (spec 4, as revised).
+    SDBlastAudioProcessor proc;
+    proc.prepareToPlay(kSampleRate, 512);
+    setCleanDefaults(proc);
+    setParam(proc, "oversampling", 1.0f); // 2x
+    setParam(proc, "warm_drive", 100.0f);
+    setParam(proc, "hard_drive", 100.0f);
+    setParam(proc, "comp_amount", 100.0f);
+    setParam(proc, "input_drive", 6.0f);
+    setParam(proc, "mix", 0.0f);
+
+    juce::AudioBuffer<float> buffer(2, 512);
+    juce::MidiBuffer midi;
+    double phase = 0.0;
+    float peak = 0.0f;
+    for (int b = 0; b < 16; ++b)
+    {
+        fillSinePhase(buffer, 0.5f, 1000.0, phase);
+        proc.processBlock(buffer, midi);
+        if (b >= 8)
+            peak = std::max(peak, bufferPeak(buffer));
+    }
+    std::cout << "  Mix 0%, Input Drive +6 dB (2x): peak " << peak << ", expected 0.5\n";
+    checkNear(peak, 0.5f, 0.01f, "Mix 0% output is the raw Dry, unaffected by Input Drive");
+    std::cout << "  [OK] null test at Mix 0% with Input Drive +6 dB (Dry is raw input)\n";
 }
 
 void testCeiling()
@@ -477,6 +567,8 @@ int main()
 
     testNullMixZero1x();
     testNullMixZero2x();
+    testNullMixZeroAll();
+    testNullMixZeroInputDrive();
     testCeiling();
     testSubProtect();
     testAutoGain();
