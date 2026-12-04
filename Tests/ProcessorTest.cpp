@@ -1,0 +1,492 @@
+// SD-Blast processor end-to-end tests (JUCE console app + CTest).
+// Covers: null test (Mix 0%, 1x and 2x oversampling), safety
+// ceiling (1x and 2x), sub-protect, Auto-Gain accuracy, Macro link /
+// unlink, preset application, bypass, state save/restore
+// (parameters + theme), non-finite input guard.
+#include <juce_audio_utils/juce_audio_utils.h>
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <limits>
+#include <vector>
+
+#include "../Source/PluginProcessor.h"
+#include "../Source/PluginEditor.h"
+
+#define CHECK(cond)                                                                         \
+    do                                                                                      \
+    {                                                                                         \
+        if (!(cond))                                                                        \
+        {                                                                                     \
+            std::cerr << "FAILED: " << #cond << " at line " << __LINE__ << std::endl;       \
+            std::exit(1);                                                                   \
+        }                                                                                     \
+    } while (false)
+
+namespace
+{
+constexpr double kSampleRate = 44100.0;
+
+void setParam(SDBlastAudioProcessor& proc, const char* id, float plainVal)
+{
+    auto* p = proc.getAPVTS().getParameter(id);
+    CHECK(p != nullptr);
+    p->setValueNotifyingHost(p->convertTo0to1(plainVal));
+}
+
+float getPlain(SDBlastAudioProcessor& proc, const char* id)
+{
+    auto* p = proc.getAPVTS().getParameter(id);
+    CHECK(p != nullptr);
+    return p->convertFrom0to1(p->getValue());
+}
+
+void checkNear(float actual, float expected, float tol, const char* what)
+{
+    if (std::abs(actual - expected) > tol)
+    {
+        std::cerr << "FAILED: " << what << " actual=" << actual
+                  << " expected=" << expected << " tol=" << tol << std::endl;
+        std::exit(1);
+    }
+}
+
+void fillSine(juce::AudioBuffer<float>& buffer, float amp, double freq)
+{
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < buffer.getNumSamples(); ++i)
+            buffer.setSample(ch, i, amp * static_cast<float>(
+                std::sin(2.0 * 3.141592653589793 * freq * i / kSampleRate)));
+}
+
+void fillSinePhase(juce::AudioBuffer<float>& buffer, float amp, double freq, double& phase)
+{
+    for (int i = 0; i < buffer.getNumSamples(); ++i)
+    {
+        const float v = amp * static_cast<float>(std::sin(phase));
+        buffer.setSample(0, i, v);
+        buffer.setSample(1, i, v);
+        phase += 2.0 * 3.141592653589793 * freq / kSampleRate;
+    }
+}
+
+float bufferPeak(const juce::AudioBuffer<float>& buffer)
+{
+    float p = 0.0f;
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < buffer.getNumSamples(); ++i)
+            p = std::max(p, std::abs(buffer.getSample(ch, i)));
+    return p;
+}
+
+float bufferRms(const juce::AudioBuffer<float>& buffer)
+{
+    double s = 0.0;
+    int n = 0;
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < buffer.getNumSamples(); ++i)
+        {
+            const float v = buffer.getSample(ch, i);
+            s += static_cast<double>(v) * v;
+            ++n;
+        }
+    return static_cast<float>(std::sqrt(s / n));
+}
+
+void setCleanDefaults(SDBlastAudioProcessor& proc)
+{
+    setParam(proc, "oversampling", 0.0f); // 1x
+    setParam(proc, "warm_drive", 0.0f);
+    setParam(proc, "hard_drive", 0.0f);
+    setParam(proc, "comp_amount", 0.0f);
+    setParam(proc, "auto_gain", 0.0f);
+    setParam(proc, "safety_ceiling", 0.0f);
+    setParam(proc, "sub_protect", 0.0f);
+    setParam(proc, "low_mono", 0.0f);
+    setParam(proc, "mix", 100.0f);
+    setParam(proc, "output", 0.0f);
+    setParam(proc, "input_drive", 0.0f);
+}
+
+void testNullMixZero1x()
+{
+    SDBlastAudioProcessor proc;
+    proc.prepareToPlay(kSampleRate, 512);
+    setCleanDefaults(proc);
+    setParam(proc, "warm_drive", 100.0f);
+    setParam(proc, "hard_drive", 100.0f);
+    setParam(proc, "comp_amount", 100.0f);
+    setParam(proc, "mix", 0.0f);
+
+    juce::AudioBuffer<float> buffer(2, 512);
+    juce::MidiBuffer midi;
+    fillSine(buffer, 0.5f, 1000.0);
+    juce::AudioBuffer<float> orig(2, 512);
+    orig.makeCopyOf(buffer);
+    proc.processBlock(buffer, midi);
+    float maxDiff = 0.0f;
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < 512; ++i)
+            maxDiff = std::max(maxDiff, std::abs(buffer.getSample(ch, i) - orig.getSample(ch, i)));
+    std::cout << "  Mix 0% (1x) max residual: " << maxDiff << "\n";
+    CHECK(maxDiff < 3.16e-5f); // -90 dBFS
+    std::cout << "  [OK] null test at Mix 0%, oversampling 1x\n";
+}
+
+void testNullMixZeroOversampled(int osChoice, const char* label, double freq)
+{
+    SDBlastAudioProcessor proc;
+    proc.prepareToPlay(kSampleRate, 512);
+    setCleanDefaults(proc);
+    setParam(proc, "oversampling", static_cast<float>(osChoice));
+    setParam(proc, "warm_drive", 100.0f);
+    setParam(proc, "hard_drive", 100.0f);
+    setParam(proc, "comp_amount", 100.0f);
+    setParam(proc, "mix", 0.0f);
+
+    juce::AudioBuffer<float> buffer(2, 512);
+    juce::MidiBuffer midi;
+    std::vector<float> inHist, outHist;
+    double phase = 0.0;
+    for (int b = 0; b < 16; ++b)
+    {
+        fillSinePhase(buffer, 0.5f, freq, phase);
+        for (int i = 0; i < 512; ++i)
+            inHist.push_back(buffer.getSample(0, i));
+        proc.processBlock(buffer, midi);
+        for (int i = 0; i < 512; ++i)
+            outHist.push_back(buffer.getSample(0, i));
+    }
+    const int latency = proc.getLatencySamples();
+    std::cout << "  Mix 0% (" << label << ", " << freq << " Hz): reported latency " << latency << " samples\n";
+    CHECK(latency > 0);
+    float maxDiff = 0.0f;
+    for (size_t n = 4096; n < outHist.size(); ++n)
+        maxDiff = std::max(maxDiff, std::abs(outHist[n] - inHist[n - static_cast<size_t>(latency)]));
+    std::cout << "  Mix 0% (" << label << ", " << freq << " Hz) max residual: " << maxDiff << " ("
+              << 20.0f * std::log10(std::max(maxDiff, 1e-9f)) << " dBFS)\n";
+    CHECK(maxDiff < 3.16e-5f); // -90 dBFS (spec 9.1)
+    std::cout << "  [OK] null test at Mix 0%, oversampling " << label << " (" << freq << " Hz)\n";
+}
+
+void testNullMixZero2x()
+{
+    testNullMixZeroOversampled(1, "2x", 100.0);
+    testNullMixZeroOversampled(1, "2x", 1000.0);
+    testNullMixZeroOversampled(2, "4x", 100.0);
+    testNullMixZeroOversampled(2, "4x", 1000.0);
+}
+
+void testCeiling()
+{
+    for (int os = 0; os <= 1; ++os)
+    {
+        SDBlastAudioProcessor proc;
+        proc.prepareToPlay(kSampleRate, 512);
+        setCleanDefaults(proc);
+        setParam(proc, "oversampling", static_cast<float>(os));
+        setParam(proc, "safety_ceiling", 1.0f); // -0.2 dB
+        juce::AudioBuffer<float> buffer(2, 512);
+        juce::MidiBuffer midi;
+        const float ceilingLin = std::pow(10.0f, -0.2f / 20.0f);
+        float maxOut = 0.0f;
+        for (int b = 0; b < 8; ++b)
+        {
+            fillSine(buffer, 2.0f, 1000.0);
+            proc.processBlock(buffer, midi);
+            maxOut = std::max(maxOut, bufferPeak(buffer));
+        }
+        std::cout << "  ceiling OS " << (os == 0 ? "1x" : "2x") << ": max out " << maxOut << "\n";
+        CHECK(maxOut <= ceilingLin * 1.01f);
+    }
+    std::cout << "  [OK] safety ceiling via processor (1x and 2x)\n";
+}
+
+void testSubProtect()
+{
+    SDBlastAudioProcessor proc;
+    proc.prepareToPlay(kSampleRate, 512);
+    setCleanDefaults(proc);
+    setParam(proc, "hard_drive", 100.0f);
+    setParam(proc, "sub_protect", 1.0f);
+    setParam(proc, "sub_bypass", 90.0f);
+    juce::AudioBuffer<float> buffer(2, 512);
+    juce::MidiBuffer midi;
+    double phase = 0.0;
+    float peakOn = 0.0f;
+    for (int b = 0; b < 8; ++b)
+    {
+        fillSinePhase(buffer, 0.5f, 50.0, phase);
+        proc.processBlock(buffer, midi);
+        if (b >= 4)
+            peakOn = std::max(peakOn, bufferPeak(buffer));
+    }
+    setParam(proc, "sub_protect", 0.0f);
+    phase = 0.0;
+    float peakOff = 0.0f;
+    for (int b = 0; b < 8; ++b)
+    {
+        fillSinePhase(buffer, 0.5f, 50.0, phase);
+        proc.processBlock(buffer, midi);
+        if (b >= 4)
+            peakOff = std::max(peakOff, bufferPeak(buffer));
+    }
+    std::cout << "  sub-protect via processor: ON peak " << peakOn << ", OFF peak " << peakOff << "\n";
+    CHECK(peakOn > 0.45f);
+    CHECK(peakOff < 0.35f);
+    std::cout << "  [OK] sub-protect via processor\n";
+}
+
+void testAutoGain()
+{
+    SDBlastAudioProcessor proc;
+    proc.prepareToPlay(kSampleRate, 512);
+    setCleanDefaults(proc);
+    setParam(proc, "warm_drive", 100.0f);
+    setParam(proc, "auto_gain", 1.0f);
+    juce::AudioBuffer<float> buffer(2, 512);
+    juce::MidiBuffer midi;
+    float inRms = 0.0f, outRms = 0.0f;
+    for (int b = 0; b < 260; ++b)
+    {
+        fillSine(buffer, 0.1f, 440.0);
+        inRms = bufferRms(buffer);
+        proc.processBlock(buffer, midi);
+        if (b >= 250)
+            outRms = bufferRms(buffer);
+    }
+    const float diffDb = 20.0f * std::log10(outRms / inRms);
+    std::cout << "  Auto-Gain via processor: in RMS " << inRms << ", out RMS " << outRms
+              << ", diff " << diffDb << " dB (target +/-1.5 dB)\n";
+    CHECK(std::abs(diffDb) <= 1.5f);
+    std::cout << "  [OK] Auto-Gain accuracy via processor\n";
+}
+
+void testMacroLink()
+{
+    SDBlastAudioProcessor proc;
+    proc.prepareToPlay(kSampleRate, 512);
+    setCleanDefaults(proc);
+    setParam(proc, "character", 0.0f); // Warm
+    setParam(proc, "macro", 100.0f);
+    proc.noteMacroEdit(); // link
+    juce::AudioBuffer<float> buffer(2, 512);
+    juce::MidiBuffer midi;
+    fillSine(buffer, 0.5f, 1000.0);
+    proc.processBlock(buffer, midi);
+    checkNear(proc.getEffectiveWarm(), 50.0f, 0.5f, "macro 100% Warm effective warm");
+    checkNear(proc.getEffectiveHard(), 0.0f, 0.5f, "macro 100% Warm effective hard");
+    checkNear(proc.getEffectiveComp(), 35.0f, 0.5f, "macro 100% Warm effective comp");
+
+    // Dragging the Warm slider unlinks it: Warm 0 stays 0.
+    proc.noteManualEdit("warm_drive");
+    setParam(proc, "warm_drive", 0.0f);
+    proc.processBlock(buffer, midi);
+    checkNear(proc.getEffectiveWarm(), 0.0f, 0.5f, "manual Warm edit unlinks");
+    checkNear(proc.getEffectiveComp(), 35.0f, 0.5f, "Comp stays linked");
+
+    // Moving Macro re-links all three.
+    proc.noteMacroEdit();
+    proc.processBlock(buffer, midi);
+    checkNear(proc.getEffectiveWarm(), 50.0f, 0.5f, "macro re-links Warm");
+    std::cout << "  [OK] Macro link / unlink / re-link (spec 5.2)\n";
+}
+
+void testPresetApply()
+{
+    SDBlastAudioProcessor proc;
+    proc.prepareToPlay(kSampleRate, 512);
+
+    SDBlastAudioProcessor::applyPreset(proc.getAPVTS(), 3); // Bass Hard
+    proc.notePresetApplied();
+    checkNear(getPlain(proc, "character"), 3.0f, 0.01f, "Bass Hard character");
+    checkNear(getPlain(proc, "macro"), 35.0f, 0.1f, "Bass Hard macro");
+    checkNear(getPlain(proc, "warm_drive"), 20.0f, 0.1f, "Bass Hard warm");
+    checkNear(getPlain(proc, "hard_drive"), 30.0f, 0.1f, "Bass Hard hard");
+    checkNear(getPlain(proc, "comp_amount"), 35.0f, 0.1f, "Bass Hard comp");
+    checkNear(getPlain(proc, "lpf_cutoff"), 12000.0f, 50.0f, "Bass Hard LPF");
+    checkNear(getPlain(proc, "sub_bypass"), 90.0f, 0.5f, "Bass Hard sub bypass");
+    checkNear(getPlain(proc, "mix"), 80.0f, 0.5f, "Bass Hard mix");
+
+    SDBlastAudioProcessor::applyPreset(proc.getAPVTS(), 4); // Pluck Bright
+    proc.notePresetApplied();
+    checkNear(getPlain(proc, "character"), 2.0f, 0.01f, "Pluck Bright character");
+    checkNear(getPlain(proc, "sub_bypass"), 120.0f, 0.5f, "Pluck Bright sub bypass");
+
+    SDBlastAudioProcessor::applyPreset(proc.getAPVTS(), 0); // Default
+    proc.notePresetApplied();
+    checkNear(getPlain(proc, "character"), 0.0f, 0.01f, "Default character");
+    checkNear(getPlain(proc, "macro"), 30.0f, 0.1f, "Default macro");
+    checkNear(getPlain(proc, "warm_drive"), 15.0f, 0.1f, "Default warm");
+    checkNear(getPlain(proc, "mix"), 100.0f, 0.5f, "Default mix");
+
+    std::cout << "  [OK] preset application (Bass Hard / Pluck Bright / Default)\n";
+}
+
+void testBypass()
+{
+    SDBlastAudioProcessor proc;
+    proc.prepareToPlay(kSampleRate, 512);
+    setCleanDefaults(proc);
+    setParam(proc, "warm_drive", 100.0f);
+    setParam(proc, "hard_drive", 100.0f);
+    setParam(proc, "bypass", 1.0f);
+    juce::AudioBuffer<float> buffer(2, 512);
+    juce::MidiBuffer midi;
+    fillSine(buffer, 0.5f, 1000.0);
+    proc.processBlock(buffer, midi);
+    checkNear(bufferPeak(buffer), 0.5f, 0.001f, "bypass passes the signal through unchanged");
+    std::cout << "  [OK] bypass\n";
+}
+
+void testStateSaveRestore()
+{
+    SDBlastAudioProcessor proc;
+    proc.prepareToPlay(kSampleRate, 512);
+    setParam(proc, "character", 3.0f);
+    setParam(proc, "macro", 35.0f);
+    setParam(proc, "warm_drive", 20.0f);
+    setParam(proc, "hard_drive", 30.0f);
+    setParam(proc, "lpf_cutoff", 12000.0f);
+    setParam(proc, "oversampling", 2.0f); // 4x
+    setParam(proc, "sub_bypass", 120.0f);
+    proc.setSavedThemeId(3); // DarkCyan
+
+    juce::MemoryBlock state;
+    proc.getStateInformation(state);
+    CHECK(state.getSize() > 0);
+
+    SDBlastAudioProcessor proc2;
+    proc2.prepareToPlay(kSampleRate, 512);
+    proc2.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+
+    checkNear(getPlain(proc2, "character"), 3.0f, 0.01f, "character restore");
+    checkNear(getPlain(proc2, "macro"), 35.0f, 0.1f, "macro restore");
+    checkNear(getPlain(proc2, "warm_drive"), 20.0f, 0.1f, "warm restore");
+    checkNear(getPlain(proc2, "hard_drive"), 30.0f, 0.1f, "hard restore");
+    checkNear(getPlain(proc2, "lpf_cutoff"), 12000.0f, 50.0f, "lpf restore");
+    checkNear(getPlain(proc2, "oversampling"), 2.0f, 0.01f, "oversampling restore");
+    checkNear(getPlain(proc2, "sub_bypass"), 120.0f, 0.5f, "sub bypass restore");
+    CHECK(proc2.getSavedThemeId() == 3);
+
+    SDBlastAudioProcessor proc3;
+    CHECK(proc3.getSavedThemeId() == 1); // default DarkOrange
+
+    std::cout << "  [OK] state save/restore (parameters + theme)\n";
+}
+
+void testNonFiniteInputGuard()
+{
+    SDBlastAudioProcessor proc;
+    proc.prepareToPlay(kSampleRate, 512);
+    setCleanDefaults(proc);
+    setParam(proc, "warm_drive", 50.0f);
+
+    juce::AudioBuffer<float> buffer(2, 512);
+    juce::MidiBuffer midi;
+    for (int i = 0; i < 512; ++i)
+    {
+        buffer.setSample(0, i, 0.5f);
+        buffer.setSample(1, i, 0.5f);
+    }
+    buffer.setSample(0, 10, std::numeric_limits<float>::quiet_NaN());
+    buffer.setSample(1, 100, std::numeric_limits<float>::quiet_NaN());
+    buffer.setSample(0, 200, -std::numeric_limits<float>::infinity());
+
+    proc.processBlock(buffer, midi);
+
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < 512; ++i)
+            CHECK(std::isfinite(buffer.getSample(ch, i)));
+    checkNear(buffer.getSample(0, 10), 0.0f, 0.001f, "NaN input silenced");
+    checkNear(buffer.getSample(0, 200), 0.0f, 0.001f, "inf input silenced");
+
+    std::cout << "  [OK] non-finite input guard\n";
+}
+void testEditorLayoutAndRestore()
+{
+    SDBlastAudioProcessor proc;
+    proc.prepareToPlay(kSampleRate, 512);
+
+    // Prepare a saved state with Macro 60% and an unlinked Warm 12%.
+    setParam(proc, "macro", 60.0f);
+    setParam(proc, "warm_drive", 12.0f);
+    proc.setSavedThemeId(2); // LightCyan
+    juce::MemoryBlock savedState;
+    proc.getStateInformation(savedState);
+
+    // Open editor with default state (Macro 30%).
+    SDBlastAudioProcessor proc2;
+    proc2.prepareToPlay(kSampleRate, 512);
+    auto editor = std::unique_ptr<juce::AudioProcessorEditor>(proc2.createEditor());
+    CHECK(editor != nullptr);
+
+    const int sizes[2][2] = { { 680, 390 }, { 1360, 780 } };
+    for (int s = 0; s < 2; ++s)
+    {
+        const int w = sizes[s][0];
+        const int h = sizes[s][1];
+        editor->setSize(w, h);
+        const auto bounds = editor->getLocalBounds();
+        const int n = editor->getNumChildComponents();
+        CHECK(n > 0);
+        for (int i = 0; i < n; ++i)
+        {
+            const auto* c = editor->getChildComponent(i);
+            if (!c->isVisible())
+                continue;
+            const auto cb = c->getBounds();
+            CHECK(bounds.contains(cb));
+            if (dynamic_cast<const juce::ResizableCornerComponent*>(c) != nullptr)
+                continue;
+            for (int j = i + 1; j < n; ++j)
+            {
+                const auto* c2 = editor->getChildComponent(j);
+                if (!c2->isVisible() || dynamic_cast<const juce::ResizableCornerComponent*>(c2) != nullptr)
+                    continue;
+                if (cb.intersects(c2->getBounds()))
+                {
+                    std::cerr << "OVERLAP at " << w << "x" << h << ": child " << i << " "
+                              << cb.toString() << " vs child " << j << " "
+                              << c2->getBounds().toString() << std::endl;
+                    std::exit(1);
+                }
+            }
+        }
+    }
+
+    // Restore state while the editor is open and verify warm stays unlinked.
+    proc2.setStateInformation(savedState.getData(), static_cast<int>(savedState.getSize()));
+    juce::AudioBuffer<float> buf(2, 512);
+    buf.clear();
+    juce::MidiBuffer midi;
+    proc2.processBlock(buf, midi);
+    // Warm must stay at the restored unlinked value (12.0), not Macro 60% target (30.0).
+    checkNear(proc2.getEffectiveWarm(), 12.0f, 0.2f, "warm stays unlinked after state restore with open editor");
+
+    editor.reset();
+
+    std::cout << "  [OK] editor layout (680x390 / 1360x780) and state restore with open editor\n";
+}
+} // namespace
+
+int main()
+{
+    juce::ScopedJuceInitialiser_GUI guiInit;
+    std::cout << "Running ProcessorTest...\n";
+
+    testNullMixZero1x();
+    testNullMixZero2x();
+    testCeiling();
+    testSubProtect();
+    testAutoGain();
+    testMacroLink();
+    testPresetApply();
+    testBypass();
+    testStateSaveRestore();
+    testNonFiniteInputGuard();
+    testEditorLayoutAndRestore();
+
+    std::cout << "All ProcessorTest checks PASSED.\n";
+    return 0;
+}

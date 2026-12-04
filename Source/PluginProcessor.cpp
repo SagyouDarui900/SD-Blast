@@ -1,0 +1,454 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include <cmath>
+
+const juce::String SDBlastAudioProcessor::paramCharacter     = "character";
+const juce::String SDBlastAudioProcessor::paramMacro         = "macro";
+const juce::String SDBlastAudioProcessor::paramInputDrive    = "input_drive";
+const juce::String SDBlastAudioProcessor::paramSubProtect    = "sub_protect";
+const juce::String SDBlastAudioProcessor::paramSubBypass     = "sub_bypass";
+const juce::String SDBlastAudioProcessor::paramLowMono       = "low_mono";
+const juce::String SDBlastAudioProcessor::paramWarmDrive     = "warm_drive";
+const juce::String SDBlastAudioProcessor::paramHardDrive     = "hard_drive";
+const juce::String SDBlastAudioProcessor::paramLpfCutoff     = "lpf_cutoff";
+const juce::String SDBlastAudioProcessor::paramLpfRes        = "lpf_res";
+const juce::String SDBlastAudioProcessor::paramCompAmount    = "comp_amount";
+const juce::String SDBlastAudioProcessor::paramThick         = "thick";
+const juce::String SDBlastAudioProcessor::paramOversampling  = "oversampling";
+const juce::String SDBlastAudioProcessor::paramAutoGain      = "auto_gain";
+const juce::String SDBlastAudioProcessor::paramSafetyCeiling = "safety_ceiling";
+const juce::String SDBlastAudioProcessor::paramMix           = "mix";
+const juce::String SDBlastAudioProcessor::paramOutput        = "output";
+const juce::String SDBlastAudioProcessor::paramBypass        = "bypass";
+
+namespace
+{
+void setPlain(juce::AudioProcessorValueTreeState& apvts, const juce::String& id, float plain)
+{
+    if (auto* p = apvts.getParameter(id))
+        p->setValueNotifyingHost(p->convertTo0to1(plain));
+}
+} // namespace
+
+SDBlastAudioProcessor::SDBlastAudioProcessor()
+    : AudioProcessor(BusesProperties()
+        .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
+        .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts(*this, nullptr, "Parameters", createParameterLayout()),
+      oversampling2x(2, 1, juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true, true),
+      oversampling4x(2, 2, juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true, true)
+{
+}
+
+SDBlastAudioProcessor::~SDBlastAudioProcessor() = default;
+
+juce::AudioProcessorValueTreeState::ParameterLayout SDBlastAudioProcessor::createParameterLayout()
+{
+    std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
+
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID(paramCharacter, 1), "Character",
+        juce::StringArray { "Warm", "Punch", "Bright", "Hard" }, 0));
+
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(paramMacro, 1), "Macro",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 30.0f));
+
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(paramInputDrive, 1), "Input Drive",
+        juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f));
+
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID(paramSubProtect, 1), "Sub Protect", true));
+
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(paramSubBypass, 1), "Sub Bypass",
+        juce::NormalisableRange<float>(40.0f, 200.0f, 1.0f), 90.0f));
+
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID(paramLowMono, 1), "Low Mono", false));
+
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(paramWarmDrive, 1), "Warm Drive",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 15.0f));
+
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(paramHardDrive, 1), "Hard Drive",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f));
+
+    juce::NormalisableRange<float> cutoffRange(20.0f, 20000.0f, 1.0f);
+    cutoffRange.setSkewForCentre(1000.0f);
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(paramLpfCutoff, 1), "LPF Cutoff", cutoffRange, 20000.0f));
+
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(paramLpfRes, 1), "LPF Res",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 0.5f), 0.0f));
+
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(paramCompAmount, 1), "Comp Amount",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 25.0f));
+
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID(paramThick, 1), "Thick", false));
+
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID(paramOversampling, 1), "Oversampling",
+        juce::StringArray { "1x", "2x", "4x" }, 1)); // default 2x
+
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID(paramAutoGain, 1), "Auto-Gain", true));
+
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID(paramSafetyCeiling, 1), "Safety Ceiling",
+        juce::StringArray { "Off", "-0.2 dB" }, 1));
+
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(paramMix, 1), "Mix",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 0.5f), 100.0f));
+
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(paramOutput, 1), "Output",
+        juce::NormalisableRange<float>(-24.0f, 12.0f, 0.1f), 0.0f));
+
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID(paramBypass, 1), "Bypass", false));
+
+    return { params.begin(), params.end() };
+}
+
+juce::String SDBlastAudioProcessor::getPresetName(int presetIndex)
+{
+    switch (presetIndex)
+    {
+        case 0: return "Default";
+        case 1: return "Warm Glue";
+        case 2: return "Drum Punch";
+        case 3: return "Bass Hard";
+        case 4: return "Pluck Bright";
+        default: return "Default";
+    }
+}
+
+void SDBlastAudioProcessor::applyPreset(juce::AudioProcessorValueTreeState& apvts, int presetIndex)
+{
+    // character, macro, warm, hard, comp, lpfCutoff, subBypass, mix
+    // (spec section 7). All other parameters are reset to their
+    // defaults: input 0 dB, sub protect on, low mono off, LPF res 0,
+    // thick off, oversampling 2x, auto-gain on, ceiling -0.2 dB,
+    // output 0 dB, bypass off.
+    auto setAll = [&](int character, float macro, float warm, float hard, float comp,
+                      float lpfCutoff, float subBypass, float mix)
+    {
+        setPlain(apvts, paramCharacter, static_cast<float>(character));
+        setPlain(apvts, paramMacro, macro);
+        setPlain(apvts, paramWarmDrive, warm);
+        setPlain(apvts, paramHardDrive, hard);
+        setPlain(apvts, paramCompAmount, comp);
+        setPlain(apvts, paramLpfCutoff, lpfCutoff);
+        setPlain(apvts, paramSubBypass, subBypass);
+        setPlain(apvts, paramMix, mix);
+        setPlain(apvts, paramInputDrive, 0.0f);
+        setPlain(apvts, paramSubProtect, 1.0f);
+        setPlain(apvts, paramLowMono, 0.0f);
+        setPlain(apvts, paramLpfRes, 0.0f);
+        setPlain(apvts, paramThick, 0.0f);
+        setPlain(apvts, paramOversampling, 1.0f); // 2x
+        setPlain(apvts, paramAutoGain, 1.0f);
+        setPlain(apvts, paramSafetyCeiling, 1.0f); // -0.2 dB
+        setPlain(apvts, paramOutput, 0.0f);
+        setPlain(apvts, paramBypass, 0.0f);
+    };
+    switch (presetIndex)
+    {
+        case 1: setAll(0, 35.0f, 25.0f, 0.0f, 30.0f, 20000.0f, 90.0f, 100.0f); break; // Warm Glue
+        case 2: setAll(1, 40.0f, 20.0f, 10.0f, 40.0f, 18000.0f, 90.0f, 100.0f); break; // Drum Punch
+        case 3: setAll(3, 35.0f, 20.0f, 30.0f, 35.0f, 12000.0f, 90.0f, 80.0f); break;  // Bass Hard
+        case 4: setAll(2, 30.0f, 10.0f, 15.0f, 25.0f, 20000.0f, 120.0f, 100.0f); break; // Pluck Bright
+        case 0: // Default
+        default: setAll(0, 30.0f, 15.0f, 0.0f, 25.0f, 20000.0f, 90.0f, 100.0f); break;
+    }
+}
+
+void SDBlastAudioProcessor::noteManualEdit(const juce::String& paramId) noexcept
+{
+    if (paramId == paramWarmDrive) linkWarm.store(false, std::memory_order_relaxed);
+    else if (paramId == paramHardDrive) linkHard.store(false, std::memory_order_relaxed);
+    else if (paramId == paramCompAmount) linkComp.store(false, std::memory_order_relaxed);
+}
+
+void SDBlastAudioProcessor::noteMacroEdit() noexcept
+{
+    linkWarm.store(true, std::memory_order_relaxed);
+    linkHard.store(true, std::memory_order_relaxed);
+    linkComp.store(true, std::memory_order_relaxed);
+}
+
+void SDBlastAudioProcessor::notePresetApplied() noexcept
+{
+    linkWarm.store(false, std::memory_order_relaxed);
+    linkHard.store(false, std::memory_order_relaxed);
+    linkComp.store(false, std::memory_order_relaxed);
+}
+
+bool SDBlastAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
+{
+    if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
+        return false;
+    if (layouts.getMainInputChannelSet() != juce::AudioChannelSet::stereo())
+        return false;
+    return true;
+}
+
+void SDBlastAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
+{
+    const int safeBlockSize = std::max(samplesPerBlock, 1);
+
+    // Engine is prepared for the highest rate it will ever run at
+    // (base rate x 4) so switching the oversampling factor never allocates.
+    engine.prepare(sampleRate * 4.0, safeBlockSize * 4);
+    engine.setSampleRate(sampleRate);
+    currentFactor = 1;
+    setLatencySamples(0);
+
+    oversampling2x.initProcessing(static_cast<size_t>(safeBlockSize));
+    oversampling2x.reset();
+    oversampling4x.initProcessing(static_cast<size_t>(safeBlockSize));
+    oversampling4x.reset();
+
+    const size_t delayCap = static_cast<size_t>(safeBlockSize + 256);
+    for (auto& chBuf : dryDelayBuffer)
+        chBuf.assign(delayCap, 0.0f);
+    dryDelayWritePos = 0;
+
+    inPeakDb.store(-100.0f, std::memory_order_relaxed);
+    outPeakDb.store(-100.0f, std::memory_order_relaxed);
+    grDb.store(0.0f, std::memory_order_relaxed);
+}
+
+void SDBlastAudioProcessor::releaseResources()
+{
+    engine.reset();
+    for (auto& chBuf : dryDelayBuffer)
+        std::fill(chBuf.begin(), chBuf.end(), 0.0f);
+    dryDelayWritePos = 0;
+}
+
+void SDBlastAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+
+    const int totalNumOutputChannels = getTotalNumOutputChannels();
+    const int numSamples = buffer.getNumSamples();
+
+    for (int i = 2; i < totalNumOutputChannels; ++i)
+        buffer.clear(i, 0, numSamples);
+
+    if (numSamples == 0 || buffer.getNumChannels() < 2)
+        return;
+
+    // Non-finite input guard: a NaN would poison the envelope
+    // followers and never recover.
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        auto* data = buffer.getWritePointer(ch);
+        for (int i = 0; i < numSamples; ++i)
+        {
+            if (!std::isfinite(data[i]))
+                data[i] = 0.0f;
+        }
+    }
+
+    // Input peak (pre-processing) for the meter.
+    float inPeak = 0.0f;
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        const auto* data = buffer.getReadPointer(ch);
+        for (int i = 0; i < numSamples; ++i)
+            inPeak = std::max(inPeak, std::abs(data[i]));
+    }
+    const float inDb = (inPeak > 1e-9f) ? 20.0f * std::log10(inPeak) : -100.0f;
+    inPeakDb.store(inDb, std::memory_order_relaxed);
+
+    const bool bypass = *apvts.getRawParameterValue(paramBypass) > 0.5f;
+    if (bypass)
+    {
+        engine.reset(); // clear filter / RMS state so un-bypassing is clean
+        for (auto& chBuf : dryDelayBuffer)
+            std::fill(chBuf.begin(), chBuf.end(), 0.0f);
+        dryDelayWritePos = 0;
+        outPeakDb.store(inDb, std::memory_order_relaxed);
+        grDb.store(0.0f, std::memory_order_relaxed);
+        return;
+    }
+
+    const int character = static_cast<int>(*apvts.getRawParameterValue(paramCharacter));
+    const float macro = *apvts.getRawParameterValue(paramMacro);
+
+    // Effective Warm / Hard / Comp: macro targets while linked,
+    // the parameter values while unlinked (spec 5.2).
+    const sdblast::MacroTargets targets = sdblast::macroTargets(character);
+    const float macroFrac = macro * 0.01f;
+    const float effWarm = linkWarm.load(std::memory_order_relaxed)
+        ? targets.warm * macroFrac
+        : apvts.getRawParameterValue(paramWarmDrive)->load(std::memory_order_relaxed);
+    const float effHard = linkHard.load(std::memory_order_relaxed)
+        ? targets.hard * macroFrac
+        : apvts.getRawParameterValue(paramHardDrive)->load(std::memory_order_relaxed);
+    const float effComp = linkComp.load(std::memory_order_relaxed)
+        ? targets.comp * macroFrac
+        : apvts.getRawParameterValue(paramCompAmount)->load(std::memory_order_relaxed);
+    effectiveWarm.store(effWarm, std::memory_order_relaxed);
+    effectiveHard.store(effHard, std::memory_order_relaxed);
+    effectiveComp.store(effComp, std::memory_order_relaxed);
+
+    sdblast::BlastSettings settings;
+    settings.character = character;
+    settings.macro = macro;
+    settings.inputDriveDb = *apvts.getRawParameterValue(paramInputDrive);
+    settings.subProtect = *apvts.getRawParameterValue(paramSubProtect) > 0.5f;
+    settings.subBypassHz = *apvts.getRawParameterValue(paramSubBypass);
+    settings.lowMono = *apvts.getRawParameterValue(paramLowMono) > 0.5f;
+    settings.warmDrive = effWarm;
+    settings.hardDrive = effHard;
+    settings.lpfCutoffHz = *apvts.getRawParameterValue(paramLpfCutoff);
+    settings.lpfRes = *apvts.getRawParameterValue(paramLpfRes);
+    settings.compAmount = effComp;
+    settings.thick = *apvts.getRawParameterValue(paramThick) > 0.5f;
+    const int osChoice = static_cast<int>(*apvts.getRawParameterValue(paramOversampling));
+    settings.oversampling = (osChoice == 2) ? 4 : (osChoice == 1) ? 2 : 1;
+    settings.autoGain = *apvts.getRawParameterValue(paramAutoGain) > 0.5f;
+    settings.safetyCeiling = static_cast<int>(*apvts.getRawParameterValue(paramSafetyCeiling));
+    settings.mix = *apvts.getRawParameterValue(paramMix);
+    settings.outputDb = *apvts.getRawParameterValue(paramOutput);
+
+    const int factor = settings.oversampling;
+    if (factor != currentFactor)
+    {
+        currentFactor = factor;
+        engine.setSampleRate(getSampleRate() * static_cast<double>(factor));
+        const int latency = (factor == 1) ? 0
+            : (factor == 2) ? static_cast<int>(std::lround(oversampling2x.getLatencyInSamples()))
+                            : static_cast<int>(std::lround(oversampling4x.getLatencyInSamples()));
+        setLatencySamples(latency);
+        for (auto& chBuf : dryDelayBuffer)
+            std::fill(chBuf.begin(), chBuf.end(), 0.0f);
+        dryDelayWritePos = 0;
+    }
+
+    if (factor == 1)
+    {
+        engine.setSettings(settings);
+        engine.process(buffer.getWritePointer(0), buffer.getWritePointer(1), numSamples);
+    }
+    else
+    {
+        // Save dry samples into the integer delay line and process wet at 100%
+        // (with 0 dB output trim) inside the oversampler so Mix 0% is
+        // bit-exact with the latency-compensated dry input (spec 4, 9.1).
+        const float mixProportion = std::clamp(settings.mix * 0.01f, 0.0f, 1.0f);
+        const float dryProportion = 1.0f - mixProportion;
+        const float outputGain = std::pow(10.0f, settings.outputDb / 20.0f);
+        settings.mix = 100.0f;
+        settings.outputDb = 0.0f;
+        engine.setSettings(settings);
+
+        const int bufLen = static_cast<int>(dryDelayBuffer[0].size());
+        const int latency = std::clamp(getLatencySamples(), 0, std::max(0, bufLen - numSamples - 1));
+        const int startWrite = dryDelayWritePos;
+        if (bufLen >= numSamples + latency + 1)
+        {
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const float* src = buffer.getReadPointer(ch);
+                float* dst = dryDelayBuffer[static_cast<size_t>(ch)].data();
+                int wp = startWrite;
+                for (int i = 0; i < numSamples; ++i)
+                {
+                    dst[wp] = src[i];
+                    if (++wp >= bufLen) wp = 0;
+                }
+            }
+            dryDelayWritePos = (startWrite + numSamples) % bufLen;
+        }
+
+        juce::dsp::AudioBlock<float> block = juce::dsp::AudioBlock<float>(buffer).getSubsetChannelBlock(0, 2);
+        auto& os = (factor == 2) ? oversampling2x : oversampling4x;
+        auto upBlock = os.processSamplesUp(block);
+        engine.process(upBlock.getChannelPointer(0), upBlock.getChannelPointer(1),
+                       static_cast<int>(upBlock.getNumSamples()));
+        os.processSamplesDown(block);
+
+        // Final safety clamp on the wet signal before mixing and output trim.
+        if (settings.safetyCeiling == 1)
+        {
+            const float clampLin = std::pow(10.0f, -0.2f / 20.0f);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                auto* data = buffer.getWritePointer(ch);
+                for (int i = 0; i < numSamples; ++i)
+                    data[i] = std::clamp(data[i], -clampLin, clampLin);
+            }
+        }
+
+        if (bufLen >= numSamples + latency + 1)
+        {
+            int rp = (startWrite - latency + bufLen) % bufLen;
+            for (int i = 0; i < numSamples; ++i)
+            {
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    const float dry = dryDelayBuffer[static_cast<size_t>(ch)][static_cast<size_t>(rp)];
+                    const float wet = buffer.getSample(ch, i);
+                    buffer.setSample(ch, i, (dry * dryProportion + wet * mixProportion) * outputGain);
+                }
+                if (++rp >= bufLen) rp = 0;
+            }
+        }
+    }
+
+    float outPeak = 0.0f;
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        const auto* data = buffer.getReadPointer(ch);
+        for (int i = 0; i < numSamples; ++i)
+            outPeak = std::max(outPeak, std::abs(data[i]));
+    }
+    const float outDb = (outPeak > 1e-9f) ? 20.0f * std::log10(outPeak) : -100.0f;
+    outPeakDb.store(outDb, std::memory_order_relaxed);
+    grDb.store(engine.getGainReductionDb(), std::memory_order_relaxed);
+}
+
+juce::AudioProcessorEditor* SDBlastAudioProcessor::createEditor()
+{
+    return new SDBlastAudioProcessorEditor(*this);
+}
+
+void SDBlastAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
+{
+    auto state = apvts.copyState();
+    state.setProperty("themeId", savedThemeId.load(std::memory_order_relaxed), nullptr);
+    std::unique_ptr<juce::XmlElement> xml(state.createXml());
+    copyXmlToBinary(*xml, destData);
+}
+
+void SDBlastAudioProcessor::setStateInformation(const void* data, int sizeInBytes)
+{
+    std::unique_ptr<juce::XmlElement> xmlState(getXmlFromBinary(data, sizeInBytes));
+    if (xmlState != nullptr && xmlState->hasTagName(apvts.state.getType()))
+    {
+        auto tree = juce::ValueTree::fromXml(*xmlState);
+        if (tree.hasProperty("themeId"))
+            setSavedThemeId(static_cast<int>(tree.getProperty("themeId")));
+        else if (tree.hasProperty("isLightTheme"))
+            setSavedThemeId(static_cast<bool>(tree.getProperty("isLightTheme")) ? 0 : 1);
+
+        apvts.replaceState(tree);
+        stateRestoreCount.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new SDBlastAudioProcessor();
+}
