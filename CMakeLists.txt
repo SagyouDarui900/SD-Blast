@@ -20,7 +20,7 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(JUCE)
 
 juce_add_plugin(SD-Blast
-    COMPANY_NAME "SagyouDarui"
+    COMPANY_NAME "SD-Audio"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE
