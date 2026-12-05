@@ -46,6 +46,7 @@ target_sources(SD-Blast PRIVATE
     Source/PluginEditor.cpp
     Source/BlastEngine.h
     Source/ui/RetroLookAndFeel.h
+    Source/ui/BlastVisualizer.h
 )
 
 target_compile_definitions(SD-Blast PRIVATE
@@ -93,6 +94,7 @@ target_sources(ProcessorTest PRIVATE
     Source/PluginProcessor.h
     Source/PluginEditor.cpp
     Source/PluginEditor.h
+    Source/ui/BlastVisualizer.h
 )
 
 target_include_directories(ProcessorTest PRIVATE

@@ -45,7 +45,8 @@ public:
     float getOutPeakDb() const noexcept { return outPeakDb.load(std::memory_order_relaxed); }
     float getGainReductionDb() const noexcept { return grDb.load(std::memory_order_relaxed); }
 
-    // Theme ID: 0=LightOrange, 1=DarkOrange, 2=LightCyan, 3=DarkCyan (default DarkOrange)
+    // Theme ID: 0=LightOrange, 1=DarkOrange, 2=LightCyan, 3=DarkCyan
+    // (default LightOrange, like SD-Verb; a restored state overrides it)
     int getSavedThemeId() const noexcept { return savedThemeId.load(std::memory_order_relaxed); }
     void setSavedThemeId(int themeId) noexcept { savedThemeId.store(juce::jlimit(0, 3, themeId), std::memory_order_relaxed); }
 
@@ -109,7 +110,7 @@ private:
     std::atomic<float> effectiveHard { 0.0f };
     std::atomic<float> effectiveComp { 25.0f };
 
-    std::atomic<int> savedThemeId { 1 };
+    std::atomic<int> savedThemeId { 0 };
     std::atomic<uint64_t> stateRestoreCount { 0 };
     std::atomic<float> inPeakDb { -100.0f };
     std::atomic<float> outPeakDb { -100.0f };

@@ -460,7 +460,7 @@ void testStateSaveRestore()
     CHECK(proc2.getSavedThemeId() == 3);
 
     SDBlastAudioProcessor proc3;
-    CHECK(proc3.getSavedThemeId() == 1); // default DarkOrange
+    CHECK(proc3.getSavedThemeId() == 0); // default LightOrange (SD-Verb)
 
     std::cout << "  [OK] state save/restore (parameters + theme)\n";
 }
@@ -511,7 +511,8 @@ void testEditorLayoutAndRestore()
     auto editor = std::unique_ptr<juce::AudioProcessorEditor>(proc2.createEditor());
     CHECK(editor != nullptr);
 
-    const int sizes[2][2] = { { 680, 390 }, { 1360, 780 } };
+    // SD-Verb-style editor: 720x560 base, fixed aspect, up to 1440x1120.
+    const int sizes[2][2] = { { 720, 560 }, { 1440, 1120 } };
     for (int s = 0; s < 2; ++s)
     {
         const int w = sizes[s][0];
@@ -529,10 +530,16 @@ void testEditorLayoutAndRestore()
             CHECK(bounds.contains(cb));
             if (dynamic_cast<const juce::ResizableCornerComponent*>(c) != nullptr)
                 continue;
+            // The preset / A / B / RND / BYPASS controls sit on top of the
+            // visualizer's top strip by design (SD-Verb layout), so pairs
+            // involving the visualizer are exempt from the overlap check.
+            const bool cIsVisualizer = (c->getName() == "visualizer");
             for (int j = i + 1; j < n; ++j)
             {
                 const auto* c2 = editor->getChildComponent(j);
                 if (!c2->isVisible() || dynamic_cast<const juce::ResizableCornerComponent*>(c2) != nullptr)
+                    continue;
+                if (cIsVisualizer || c2->getName() == "visualizer")
                     continue;
                 if (cb.intersects(c2->getBounds()))
                 {
@@ -556,7 +563,7 @@ void testEditorLayoutAndRestore()
 
     editor.reset();
 
-    std::cout << "  [OK] editor layout (680x390 / 1360x780) and state restore with open editor\n";
+    std::cout << "  [OK] editor layout (720x560 / 1440x1120) and state restore with open editor\n";
 }
 } // namespace
 

@@ -2,15 +2,15 @@
 
 #include "PluginProcessor.h"
 #include "ui/RetroLookAndFeel.h"
+#include "ui/BlastVisualizer.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <atomic>
 #include <functional>
-#include <vector>
 
-// SD-Duck と同じパレットを使うテーマ色。メソッド名も SD-Duck と同じ。
+// SD-Verb と同じパレットを使うテーマ色。メソッド名も SD-Verb / SD-Duck と同じ。
 struct ThemeColors
 {
-    sdblast::ThemeId themeId = sdblast::ThemeId::DarkOrange;
+    sdblast::ThemeId themeId = sdblast::ThemeId::LightOrange;
     sdblast::ColorPalette palette = sdblast::getPalette(themeId);
 
     void setThemeId(sdblast::ThemeId id)
@@ -45,77 +45,64 @@ struct ThemeColors
     juce::Colour statusWarn() const   { return isLight() ? juce::Colour(0xFFC03222) : juce::Colour(0xFFC94A38); }
 };
 
-// 水平バーゲージスライダー (SD-Duck と同じ操作: ドラッグ、ダブルクリックで
-// 既定値、ホイール、右クリックで数値の直接入力)
-class HorizontalBarSlider : public juce::Component,
-                            private juce::AudioProcessorParameter::Listener
+namespace sdblast
+{
+
+// Rotary knob (SD-Verb's RetroSlider) with an edit-start hook.
+// The editor uses onEditStart to tell the processor about Macro link /
+// unlink (spec 5.2): dragging Macro re-links, dragging an individual
+// Warm / Hard / Comp knob unlinks that one. Double-click resets to
+// the parameter default (handled by Slider); Alt+Click / Shift+
+// Double-click opens the text box; right-click is left for the host
+// context menu (mouseDown returns early on popup clicks).
+class RetroSlider : public juce::Slider
 {
 public:
-    HorizontalBarSlider(juce::RangedAudioParameter* parameter,
-                        const juce::String& labelText,
-                        const juce::String& unitSuffix = "",
-                        const sdblast::RetroLookAndFeel* lookAndFeel = nullptr);
-    ~HorizontalBarSlider() override;
-
-    void paint(juce::Graphics& g) override;
-    void resized() override;
-
-    void mouseDown(const juce::MouseEvent& e) override;
-    void mouseDrag(const juce::MouseEvent& e) override;
-    void mouseUp(const juce::MouseEvent&) override;
-    void mouseDoubleClick(const juce::MouseEvent&) override;
-    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
-
-    void setEnabledState(bool shouldBeEnabled);
-    void setTheme(const ThemeColors& newTheme) { theme = newTheme; repaint(); }
-    bool takeRepaintRequest() noexcept { return repaintRequested.exchange(false, std::memory_order_acq_rel); }
-
-    // Called on the message thread when the user starts editing this
-    // slider (drag, double-click, wheel). The editor uses it to tell
-    // the processor about Macro link / unlink (spec 5.2).
     std::function<void()> onEditStart;
 
-private:
-    void parameterValueChanged(int parameterIndex, float newValue) override;
-    void parameterGestureChanged(int, bool) override {}
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        if (e.mods.isAltDown())
+        {
+            if (onEditStart) onEditStart();
+            showTextBox();
+            return;
+        }
+        if (e.mods.isPopupMenu())
+            return;
 
-    juce::String getFormattedValue() const;
-    juce::FontOptions getHeavyFontOptions(float height) const;
-    juce::FontOptions getNumericFontOptions(float height) const;
+        if (onEditStart) onEditStart();
+        juce::Slider::mouseDown(e);
+    }
 
-    juce::RangedAudioParameter* param = nullptr;
-    juce::String label;
-    juce::String suffix;
-    bool isEnabled = true;
-    bool isDragging = false;
-    float dragStartValue = 0.0f;
-    juce::Point<int> dragStartPos;
+    void mouseDoubleClick(const juce::MouseEvent& e) override
+    {
+        if (e.mods.isShiftDown())
+        {
+            if (onEditStart) onEditStart();
+            showTextBox();
+            return;
+        }
+        if (onEditStart) onEditStart();
+        juce::Slider::mouseDoubleClick(e);
+    }
 
-    ThemeColors theme;
-    const sdblast::RetroLookAndFeel* lookAndFeel = nullptr;
-    std::unique_ptr<juce::TextEditor> inlineEditor;
-    std::atomic<bool> repaintRequested { false };
+    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
+    {
+        if (onEditStart) onEditStart();
+        juce::Slider::mouseWheelMove(e, wheel);
+    }
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(HorizontalBarSlider)
+    void mouseUp(const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu())
+            return;
+
+        juce::Slider::mouseUp(e);
+    }
 };
 
-// 入力/出力メーター + GR 表示 (スペクトラムなし)
-class MeterComponent : public juce::Component
-{
-public:
-    MeterComponent(SDBlastAudioProcessor& processor, const sdblast::RetroLookAndFeel& laf);
-    ~MeterComponent() override = default;
-
-    void paint(juce::Graphics& g) override;
-    void setTheme(const ThemeColors& newTheme) { theme = newTheme; repaint(); }
-
-private:
-    SDBlastAudioProcessor& processor;
-    const sdblast::RetroLookAndFeel* lookAndFeel = nullptr;
-    ThemeColors theme;
-
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MeterComponent)
-};
+} // namespace sdblast
 
 class SDBlastAudioProcessorEditor : public juce::AudioProcessorEditor,
                                     private juce::Timer
@@ -128,27 +115,38 @@ public:
     void resized() override;
 
 private:
+    struct LabeledKnob
+    {
+        sdblast::RetroSlider slider;
+        juce::Label label;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
+    };
+
     void timerCallback() override;
     void applyTheme();
     void randomizeCrush();
+    void setupKnob(LabeledKnob& knob, const juce::String& paramId, const juce::String& name,
+                   std::function<juce::String(double)> textFormatter = nullptr,
+                   std::function<double(const juce::String&)> textParser = nullptr);
+    void rebuildSidebarDecorPath();
 
     SDBlastAudioProcessor& audioProcessor;
     ThemeColors currentTheme;
     sdblast::RetroLookAndFeel lookAndFeel;
+    sdblast::BlastVisualizer visualizer;
 
-    // Header
-    juce::Label lblTitle { "SD-Blast" };
+    // Top strip (over the visualizer, right side): preset / A / B / RND / BYPASS
     juce::ComboBox comboPreset;
     juce::TextButton btnA { "A" };
     juce::TextButton btnB { "B" };
     juce::TextButton btnRandomize { "RND" };
     juce::TextButton btnBypass { "BYPASS" };
-    juce::TextButton btnThemeToggle { "DARK" };
+
+    // Sidebar theme buttons (bottom of the sidebar)
+    juce::TextButton btnThemeToggle { "LIGHT" };
     juce::TextButton btnColorTheme { "ORG" };
 
-    MeterComponent meter;
-
-    // Option row
+    // Option row (Character / OS / Ceil / SUB / MONO / THICK / AG)
     juce::ComboBox comboCharacter;
     juce::ComboBox comboOversampling;
     juce::ComboBox comboSafety;
@@ -157,18 +155,15 @@ private:
     juce::TextButton btnThick { "THICK" };
     juce::TextButton btnAutoGain { "AG" };
 
-    // Bar sliders
-    std::unique_ptr<HorizontalBarSlider> sliderMacro;
-    std::unique_ptr<HorizontalBarSlider> sliderInput;
-    std::unique_ptr<HorizontalBarSlider> sliderSubBypass;
-    std::unique_ptr<HorizontalBarSlider> sliderWarm;
-    std::unique_ptr<HorizontalBarSlider> sliderHard;
-    std::unique_ptr<HorizontalBarSlider> sliderLpfCutoff;
-    std::unique_ptr<HorizontalBarSlider> sliderLpfRes;
-    std::unique_ptr<HorizontalBarSlider> sliderComp;
-    std::unique_ptr<HorizontalBarSlider> sliderMix;
-    std::unique_ptr<HorizontalBarSlider> sliderOutput;
+    // Knobs, in three sections:
+    // 1. CRUSH: Warm / Hard / LPF Cutoff / LPF Res
+    // 2. DYNAMICS: Comp Amount / Mix / Output (+ GR readout cell)
+    // 3. SUB & TONE: Sub Bypass / Input Drive / Macro (+ effective readout cell)
+    LabeledKnob knobWarm, knobHard, knobLpfCutoff, knobLpfRes;
+    LabeledKnob knobComp, knobMix, knobOutput;
+    LabeledKnob knobSubBypass, knobInput, knobMacro;
     juce::Label lblGr;
+    juce::Label lblEffective;
 
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> attachCharacter;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> attachOversampling;
@@ -188,6 +183,21 @@ private:
     float lastMacroSeen = 30.0f;
     float lastCharacterSeen = 0.0f;
     uint64_t lastStateRestoreSeen = 0;
+
+    // Sidebar readout cache (updated by the timer, drawn by paint()).
+    float lastMacroVal = 30.0f;
+    int lastCharacterIdx = 0;
+    float lastWarmEff = 15.0f;
+    float lastHardEff = 0.0f;
+    float lastCompEff = 25.0f;
+
+    // Cached Y2K honeycomb clusters & geometric vector decor (SD-Verb).
+    juce::Path sidebarDecorStrokePath;
+    juce::Path sidebarDecorFillPath;
+    juce::Path sidebarDecorSubFillPath;
+
+    // Set at the end of the constructor; resized() returns early until then.
+    bool uiReady = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SDBlastAudioProcessorEditor)
 };
