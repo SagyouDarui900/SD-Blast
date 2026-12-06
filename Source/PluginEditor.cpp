@@ -203,6 +203,14 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
         audioProcessor.setSavedPresetIndex(-1);
         comboPreset.setSelectedId(0, juce::dontSendNotification);
     };
+    auto markCustom = [this]()
+    {
+        audioProcessor.setSavedPresetIndex(-1);
+        comboPreset.setSelectedId(0, juce::dontSendNotification);
+    };
+    for (auto* s : { &knobLpfCutoff.slider, &knobLpfRes.slider, &knobMix.slider,
+                     &knobOutput.slider, &knobSubBypass.slider, &knobInput.slider })
+        s->onEditStart = markCustom;
 
     lblGr.setJustificationType(juce::Justification::centred);
     lblGr.setFont(lookAndFeel.getNumericFontOptions(11.5f));
@@ -841,35 +849,39 @@ void SDBlastAudioProcessorEditor::timerCallback()
         repaint();
     }
 
+    const float grDbVal = audioProcessor.getGainReductionDb();
     const float outDb = audioProcessor.getOutPeakDb();
-    std::ostringstream ss;
-    ss << "GR -" << std::fixed << std::setprecision(1) << audioProcessor.getGainReductionDb() << " dB\nOUT ";
-    if (outDb <= -99.0f)
-        ss << "-inf dB";
-    else
-        ss << std::fixed << std::setprecision(1) << outDb << " dB";
-    const juce::String grText(ss.str());
-    if (grText != lastGrText)
+    const int grTenths = static_cast<int>(std::lround(grDbVal * 10.0f));
+    const int outTenths = (outDb <= -99.0f) ? -1000 : static_cast<int>(std::lround(outDb * 10.0f));
+    if (grTenths != lastGrTenths || outTenths != lastOutTenths)
     {
-        lastGrText = grText;
-        lblGr.setText(grText, juce::dontSendNotification);
+        lastGrTenths = grTenths;
+        lastOutTenths = outTenths;
+        std::ostringstream ss;
+        ss << "GR -" << std::fixed << std::setprecision(1) << grDbVal << " dB\nOUT ";
+        if (outTenths <= -1000)
+            ss << "-inf dB";
+        else
+            ss << std::fixed << std::setprecision(1) << outDb << " dB";
+        lblGr.setText(juce::String(ss.str()), juce::dontSendNotification);
     }
 
     const float agDb = audioProcessor.getAutoGainDb();
-    juce::String linkTag;
-    if (linkMask & 1) linkTag << "W ";
-    if (linkMask & 2) linkTag << "H ";
-    if (linkMask & 4) linkTag << "C";
-    linkTag = linkTag.trimEnd();
-    if (linkTag.isEmpty()) linkTag = "MANUAL";
-
-    std::ostringstream eff;
-    eff << "AG " << (agDb >= 0.0f ? "+" : "") << std::fixed << std::setprecision(1) << agDb
-        << " dB\n" << (linkMask != 0 ? "LINK: " : "") << linkTag.toStdString();
-    const juce::String effText(eff.str());
-    if (effText != lastEffText)
+    const int agTenths = static_cast<int>(std::lround(agDb * 10.0f));
+    if (agTenths != lastAgTenths || linkMask != lastEffLinkMask)
     {
-        lastEffText = effText;
-        lblEffective.setText(effText, juce::dontSendNotification);
+        lastAgTenths = agTenths;
+        lastEffLinkMask = linkMask;
+        juce::String linkTag;
+        if (linkMask & 1) linkTag << "W ";
+        if (linkMask & 2) linkTag << "H ";
+        if (linkMask & 4) linkTag << "C";
+        linkTag = linkTag.trimEnd();
+        if (linkTag.isEmpty()) linkTag = "MANUAL";
+
+        std::ostringstream eff;
+        eff << "AG " << (agDb >= 0.0f ? "+" : "") << std::fixed << std::setprecision(1) << agDb
+            << " dB\n" << (linkMask != 0 ? "LINK: " : "") << linkTag.toStdString();
+        lblEffective.setText(juce::String(eff.str()), juce::dontSendNotification);
     }
 }

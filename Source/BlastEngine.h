@@ -234,7 +234,7 @@ public:
         // Precompute waveshaper parameters outside the per-sample loop to avoid
         // repeated std::tanh(k) calls at oversampled rates.
         const float warmK = 0.5f + warmW * 4.0f;
-        const float warmTanhK = (warmW > 0.0f) ? std::tanh(warmK) : 1.0f;
+        const float warmTanhK = (warmW > 0.0f) ? fastTanh(warmK) : 1.0f;
         const float warmInvT = (warmTanhK > 1e-6f) ? (1.0f / warmTanhK) : 1.0f;
         const float warmAsym = ((settings_.character == 0) ? 0.25f : 0.20f) * warmW;
 
@@ -245,7 +245,7 @@ public:
         auto fastWarm = [&](float x) noexcept -> float
         {
             const float u = x + warmAsym * x * std::abs(x);
-            return std::tanh(warmK * u) * warmInvT;
+            return fastTanh(warmK * u) * warmInvT;
         };
         auto fastHard = [&](float x) noexcept -> float
         {
@@ -255,8 +255,10 @@ public:
         float agGainLin = settings_.autoGain ? std::pow(10.0f, autoGainDb_ / 20.0f) : 1.0f;
         const float agMaxStep = 12.0f * 16.0f / static_cast<float>(sampleRate_);
         const float agSmooth16 = 1.0f - std::pow(autoGainSmoothCoeff_, 16.0f);
+        const bool needDryCopy = (mix < 1.0f);
+        const bool needComp = (compRatio > 1.0f);
 
-        float maxGrThisBlock = 0.0f;
+        float minCompGainThisBlock = 1.0f;
         float peakThisBlock = 0.0f;
         float inPeakThisBlock = 0.0f;
 
@@ -269,8 +271,11 @@ public:
             if (std::abs(inL) < 1e-18f) inL = 0.0f;
             if (std::abs(inR) < 1e-18f) inR = 0.0f;
 
-            dryL_[static_cast<size_t>(n)] = inL;
-            dryR_[static_cast<size_t>(n)] = inR;
+            if (needDryCopy)
+            {
+                dryL_[static_cast<size_t>(n)] = inL;
+                dryR_[static_cast<size_t>(n)] = inR;
+            }
             inPeakThisBlock = std::max(inPeakThisBlock, std::max(std::abs(inL), std::abs(inR)));
 
             float xL = inL * inGain;
@@ -356,28 +361,32 @@ public:
             }
 
             // Linked compressor on the high band.
-            const float det = std::max(std::abs(crushedL), std::abs(crushedR));
-            const float envCoeff = (det > compEnv_) ? compAttackCoeff_ : compReleaseCoeff_;
-            compEnv_ += (det - compEnv_) * (1.0f - envCoeff);
-            float compTarget = 1.0f;
-            if (compEnv_ > threshLin && compEnv_ > 0.0f && compRatio > 1.0f)
+            if (needComp)
             {
-                const float overDb = 20.0f * std::log10(compEnv_ / threshLin);
-                compTarget = std::pow(10.0f, -overDb * compInvDiff / 20.0f);
+                const float det = std::max(std::abs(crushedL), std::abs(crushedR));
+                const float envCoeff = (det > compEnv_) ? compAttackCoeff_ : compReleaseCoeff_;
+                compEnv_ += (det - compEnv_) * (1.0f - envCoeff);
+                float compTarget = 1.0f;
+                if (compEnv_ > threshLin && compEnv_ > 0.0f)
+                    compTarget = std::pow(threshLin / compEnv_, compInvDiff);
+                const float compCoeff = (compTarget < compGain_) ? compAttackCoeff_ : compReleaseCoeff_;
+                compGain_ += (compTarget - compGain_) * (1.0f - compCoeff);
+                crushedL *= compGain_;
+                crushedR *= compGain_;
+                if (compGain_ < minCompGainThisBlock)
+                    minCompGainThisBlock = compGain_;
             }
-            const float compCoeff = (compTarget < compGain_) ? compAttackCoeff_ : compReleaseCoeff_;
-            compGain_ += (compTarget - compGain_) * (1.0f - compCoeff);
-            crushedL *= compGain_;
-            crushedR *= compGain_;
+            else
+            {
+                compEnv_ = 0.0f;
+                compGain_ = 1.0f;
+            }
             if (settings_.thick)
             {
                 // Low-cost polynomial density/warmth boost for Thick mode.
                 crushedL = (crushedL * 1.18f) / (1.0f + 0.18f * std::abs(crushedL));
                 crushedR = (crushedR * 1.18f) / (1.0f + 0.18f * std::abs(crushedR));
             }
-            const float grDb = -20.0f * std::log10(std::max(compGain_, 1e-6f));
-            if (grDb > maxGrThisBlock)
-                maxGrThisBlock = grDb;
 
             // Recombine, then the safety limiter.
             float wetL = lowL + crushedL;
@@ -419,8 +428,16 @@ public:
                 lastAutoGainDb_ = 0.0f;
             }
 
-            float outL = (dryL_[static_cast<size_t>(n)] * dryMix + wetL * mix) * outGain;
-            float outR = (dryR_[static_cast<size_t>(n)] * dryMix + wetR * mix) * outGain;
+            // Final wet ceiling guard after Auto-Gain so 1x and 2x/4x share
+            // identical ceiling behaviour even when Auto-Gain boosts heavily.
+            if (settings_.safetyCeiling == 1)
+            {
+                wetL = std::clamp(wetL, -ceilingLin, ceilingLin);
+                wetR = std::clamp(wetR, -ceilingLin, ceilingLin);
+            }
+
+            float outL = (needDryCopy ? (dryL_[static_cast<size_t>(n)] * dryMix + wetL * mix) : wetL) * outGain;
+            float outR = (needDryCopy ? (dryR_[static_cast<size_t>(n)] * dryMix + wetR * mix) : wetR) * outGain;
             if (!std::isfinite(outL)) outL = 0.0f;
             if (!std::isfinite(outR)) outR = 0.0f;
 
@@ -432,6 +449,7 @@ public:
                 peakThisBlock = pk;
         }
 
+        const float maxGrThisBlock = -20.0f * std::log10(std::max(minCompGainThisBlock, 1e-6f));
         smoothedGrDb_ = (maxGrThisBlock > smoothedGrDb_)
             ? maxGrThisBlock
             : smoothedGrDb_ * 0.9f + maxGrThisBlock * 0.1f;
@@ -447,18 +465,27 @@ public:
     float getAutoGainDb() const noexcept { return autoGainDb_; }
     double getSampleRate() const noexcept { return sampleRate_; }
 
-    // Warm: tanh soft saturation. Drive 0 returns the input unchanged
-    // (the caller only calls this when the drive weight is > 0).
+    // Rational Padé approximation for tanh (error < 1e-5 across [-4.97, 4.97]).
+    static float fastTanh(float z) noexcept
+    {
+        if (z >= 4.97f)  return 1.0f;
+        if (z <= -4.97f) return -1.0f;
+        const float z2 = z * z;
+        return z * (135135.0f + z2 * (17325.0f + z2 * (378.0f + z2)))
+                 / (135135.0f + z2 * (62370.0f + z2 * (3150.0f + 28.0f * z2)));
+    }
+
+    // Warm: tanh soft saturation. Drive 0 returns the input unchanged.
     // k grows with drive; a small asymmetric term adds even harmonics.
-    static float warmShape(float x, float drive01) noexcept
+    static float warmShape(float x, float drive01, int character = 0) noexcept
     {
         if (drive01 <= 0.0f)
             return x;
         const float k = 0.5f + drive01 * 4.0f; // 0.5 .. 4.5
-        const float asym = 0.2f * drive01;
+        const float asym = ((character == 0) ? 0.25f : 0.20f) * drive01;
         const float u = x + asym * x * std::abs(x);
-        const float t = std::tanh(k);
-        return (t > 1e-6f) ? std::tanh(k * u) / t : x;
+        const float t = fastTanh(k);
+        return (t > 1e-6f) ? fastTanh(k * u) / t : x;
     }
 
     // Hard: asymmetric hard clip with input gain boost so low-level

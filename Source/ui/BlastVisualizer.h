@@ -45,28 +45,32 @@ public:
         const bool  subProt    = apvts.getRawParameterValue(SDBlastAudioProcessor::paramSubProtect)->load(std::memory_order_relaxed) > 0.5f;
         const int   character  = static_cast<int>(apvts.getRawParameterValue(SDBlastAudioProcessor::paramCharacter)->load(std::memory_order_relaxed));
         const bool  bypassed   = apvts.getRawParameterValue(SDBlastAudioProcessor::paramBypass)->load(std::memory_order_relaxed) > 0.5f;
+        const bool  thick      = apvts.getRawParameterValue(SDBlastAudioProcessor::paramThick)->load(std::memory_order_relaxed) > 0.5f;
         const bool  preDriveOn = processor.isWarmLinked() || processor.isHardLinked();
 
-        const float nextIn  = (rawIn > smoothInDb)   ? rawIn  : (smoothInDb * 0.72f + rawIn * 0.28f);
-        const float nextOut = (rawOut > smoothOutDb) ? rawOut : (smoothOutDb * 0.72f + rawOut * 0.28f);
-        const float nextGr  = (rawGr > smoothGrDb)   ? rawGr  : (smoothGrDb * 0.75f + rawGr * 0.25f);
+        float nextIn  = (rawIn > smoothInDb)   ? rawIn  : (smoothInDb * 0.72f + rawIn * 0.28f);
+        float nextOut = (rawOut > smoothOutDb) ? rawOut : (smoothOutDb * 0.72f + rawOut * 0.28f);
+        float nextGr  = (rawGr > smoothGrDb)   ? rawGr  : (smoothGrDb * 0.75f + rawGr * 0.25f);
+        if (nextIn < -99.0f)  nextIn = -100.0f;
+        if (nextOut < -99.0f) nextOut = -100.0f;
+        if (nextGr < 0.02f)   nextGr = 0.0f;
 
         const bool curveDirty = !cacheValid
             || warm != cachedWarm || hard != cachedHard || macro != cachedMacro
             || inputDrive != cachedInputDrive || character != cachedChar
-            || preDriveOn != cachedPreDriveOn;
+            || thick != cachedThick || preDriveOn != cachedPreDriveOn;
         const bool toneDirty = !cacheValid
             || lpfCut != cachedLpfCut || lpfRes != cachedLpfRes
             || subBypass != cachedSubBypass || subProt != cachedSubProt
             || character != cachedChar;
         const bool metersChanged = bypassed != cachedBypassed
-            || std::abs(nextIn - smoothInDb) > 0.15f
-            || std::abs(nextOut - smoothOutDb) > 0.15f
-            || std::abs(nextGr - smoothGrDb) > 0.05f;
+            || (nextIn != smoothInDb && (nextIn <= -100.0f || std::abs(nextIn - smoothInDb) > 0.15f))
+            || (nextOut != smoothOutDb && (nextOut <= -100.0f || std::abs(nextOut - smoothOutDb) > 0.15f))
+            || (nextGr != smoothGrDb && (nextGr <= 0.0f || std::abs(nextGr - smoothGrDb) > 0.05f));
 
-        smoothInDb  = (nextIn < -99.0f)  ? -100.0f : nextIn;
-        smoothOutDb = (nextOut < -99.0f) ? -100.0f : nextOut;
-        smoothGrDb  = (nextGr < 0.02f)   ? 0.0f    : nextGr;
+        smoothInDb  = nextIn;
+        smoothOutDb = nextOut;
+        smoothGrDb  = nextGr;
 
         if (!curveDirty && !toneDirty && !metersChanged)
             return;
@@ -81,6 +85,7 @@ public:
         cachedSubProt    = subProt;
         cachedChar       = character;
         cachedBypassed   = bypassed;
+        cachedThick      = thick;
         cachedPreDriveOn = preDriveOn;
 
         if (curveDirty)
@@ -159,6 +164,12 @@ public:
             g.setColour(pal.textDisabled);
             g.setFont(lookAndFeel.getNumericFontOptions(9.5f));
             g.drawText("SHAPER", curveRect.reduced(4.0f, 2.0f), juce::Justification::topLeft, false);
+            if (std::abs(cachedInputDrive) >= 0.5f)
+            {
+                std::ostringstream ds;
+                ds << (cachedInputDrive > 0.0f ? "+" : "") << std::fixed << std::setprecision(1) << cachedInputDrive << " dB";
+                g.drawText(juce::String(ds.str()), curveRect.reduced(4.0f, 2.0f), juce::Justification::topRight, false);
+            }
         }
 
         // --- Right Pane: Tone / Filter Response + Meters ---
@@ -239,18 +250,23 @@ private:
         const float warmW = cachedWarm * 0.01f;
         const float hardW = cachedHard * 0.01f;
         const float driveSum = warmW + hardW;
-        if (driveSum <= 0.0f)
-            return std::clamp(x * inGain, -1.0f, 1.0f);
+        float out = x * inGain;
+        if (driveSum > 0.0f)
+        {
+            const float w = (warmW > 0.0f) ? BlastEngine::warmShape(driveIn, warmW, cachedChar) : out;
+            const float hGain = (1.0f + hardW * 2.5f) * ((cachedChar == 3) ? 1.2f : 1.0f);
+            const float hPos = 1.0f - 0.7f * hardW;
+            const float hNeg = hPos * 0.75f;
+            const float h = (hardW > 0.0f) ? std::clamp(driveIn * hGain, -hNeg, hPos) : out;
 
-        const float w = (warmW > 0.0f) ? BlastEngine::warmShape(driveIn, warmW) : x * inGain;
-        const float hGain = (1.0f + hardW * 2.5f) * ((cachedChar == 3) ? 1.2f : 1.0f);
-        const float hPos = 1.0f - 0.7f * hardW;
-        const float hNeg = hPos * 0.75f;
-        const float h = (hardW > 0.0f) ? std::clamp(driveIn * hGain, -hNeg, hPos) : x * inGain;
-
-        if (driveSum <= 1.0f)
-            return (1.0f - driveSum) * (x * inGain) + warmW * w + hardW * h;
-        return (warmW * w + hardW * h) / driveSum;
+            if (driveSum <= 1.0f)
+                out = (1.0f - driveSum) * out + warmW * w + hardW * h;
+            else
+                out = (warmW * w + hardW * h) / driveSum;
+        }
+        if (cachedThick)
+            out = (out * 1.18f) / (1.0f + 0.18f * std::abs(out));
+        return out;
     }
 
     void rebuildCurvePath(const juce::Rectangle<float>& r)
@@ -387,7 +403,7 @@ private:
     bool tonePathDirty = true;
     float cachedWarm = 0.0f, cachedHard = 0.0f, cachedMacro = 0.0f, cachedInputDrive = 0.0f;
     float cachedLpfCut = 20000.0f, cachedLpfRes = 0.0f, cachedSubBypass = 90.0f;
-    bool cachedSubProt = true, cachedBypassed = false, cachedPreDriveOn = false;
+    bool cachedSubProt = true, cachedBypassed = false, cachedThick = false, cachedPreDriveOn = false;
     int cachedChar = 0;
 
     juce::Path cachedCurvePath;

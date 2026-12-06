@@ -9,3 +9,4 @@ out/
 *.db
 .DS_Store
 Thumbs.db
+*.zip

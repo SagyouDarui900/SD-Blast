@@ -474,6 +474,32 @@ void testSmoothLowDriveAndCharacterTone()
     CHECK(brightHi > warmHi * 1.2f);
     std::cout << "  [OK] smooth low drive, quiet hard clip, character tone\n";
 }
+void testCeilingWithAutoGain()
+{
+    sdblast::BlastEngine eng;
+    eng.prepare(kSampleRate, kBlock);
+    auto s = baseSettings();
+    s.autoGain = true;
+    s.safetyCeiling = 1;
+    s.inputDriveDb = -18.0f; // push Auto-Gain positive
+    s.warmDrive = 50.0f;
+    eng.setSettings(s);
+
+    std::vector<float> l(kBlock), r(kBlock);
+    for (int b = 0; b < 80; ++b)
+    {
+        fillSine(l, r, 0.5f, 1000.0);
+        eng.process(l.data(), r.data(), kBlock);
+    }
+    CHECK(eng.getAutoGainDb() > 2.0f);
+
+    // Sudden loud input while Auto-Gain is still positive must stay within ceiling.
+    fillSine(l, r, 1.5f, 1000.0);
+    eng.process(l.data(), r.data(), kBlock);
+    const float ceilingLin = std::pow(10.0f, -0.2f / 20.0f);
+    CHECK(peakOf(l, r) <= ceilingLin * 1.001f);
+    std::cout << "  [OK] safety ceiling holds even with positive Auto-Gain\n";
+}
 } // namespace
 
 int main()
@@ -490,6 +516,7 @@ int main()
     testAutoGain();
     testNonFiniteInput();
     testSmoothLowDriveAndCharacterTone();
+    testCeilingWithAutoGain();
     std::cout << "All BlastEngineTest checks PASSED.\n";
     return 0;
 }
