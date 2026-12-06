@@ -79,20 +79,124 @@ sdblast::BlastSettings baseSettings()
 void testMacroTargets()
 {
     const auto warm = sdblast::macroTargets(0);
-    checkNear(warm.warm, 50.0f, 0.01f, "Warm macro warm");
+    checkNear(warm.warm, 100.0f, 0.01f, "Warm macro warm");
     checkNear(warm.hard, 0.0f, 0.01f, "Warm macro hard");
     checkNear(warm.comp, 35.0f, 0.01f, "Warm macro comp");
     const auto punch = sdblast::macroTargets(1);
-    checkNear(punch.warm, 30.0f, 0.01f, "Punch macro warm");
-    checkNear(punch.hard, 20.0f, 0.01f, "Punch macro hard");
+    checkNear(punch.warm, 50.0f, 0.01f, "Punch macro warm");
+    checkNear(punch.hard, 40.0f, 0.01f, "Punch macro hard");
     checkNear(punch.comp, 60.0f, 0.01f, "Punch macro comp");
     const auto bright = sdblast::macroTargets(2);
-    checkNear(bright.warm, 15.0f, 0.01f, "Bright macro warm");
+    checkNear(bright.warm, 30.0f, 0.01f, "Bright macro warm");
+    checkNear(bright.hard, 50.0f, 0.01f, "Bright macro hard");
     checkNear(bright.comp, 40.0f, 0.01f, "Bright macro comp");
     const auto hard = sdblast::macroTargets(3);
-    checkNear(hard.hard, 60.0f, 0.01f, "Hard macro hard");
-    checkNear(hard.comp, 50.0f, 0.01f, "Hard macro comp");
+    checkNear(hard.warm, 50.0f, 0.01f, "Hard macro warm");
+    checkNear(hard.hard, 80.0f, 0.01f, "Hard macro hard");
+    checkNear(hard.comp, 60.0f, 0.01f, "Hard macro comp");
     std::cout << "  [OK] macro targets per character (spec 5.1)\n";
+}
+
+// Goertzel magnitude at frequency f over n samples (44.1 kHz).
+double goertzelMag(const std::vector<float>& v, double freq, int n)
+{
+    const double w = 2.0 * 3.141592653589793 * freq / kSampleRate;
+    const double cw = std::cos(w);
+    double s1 = 0.0, s2 = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const double s0 = static_cast<double>(v[i]) + 2.0 * cw * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    const double re = s1 - s2 * cw, im = s2 * std::sin(w);
+    return std::sqrt(re * re + im * im) * 2.0 / n;
+}
+
+// THD (%) of the steady-state output for a sine input, harmonics 2..10.
+// The analysis block holds a whole number of cycles and is processed
+// in 512-sample chunks so the engine block-size guard never trips.
+double measureThd(sdblast::BlastSettings s, double freq, float amp)
+{
+    const int cycles = 16;
+    const int n = static_cast<int>(std::lround(cycles * kSampleRate / freq));
+    sdblast::BlastEngine eng;
+    eng.prepare(kSampleRate, kBlock);
+    eng.setSettings(s);
+    std::vector<float> buf(static_cast<size_t>(n)), bufR(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i)
+    {
+        const float v = amp * static_cast<float>(
+            std::sin(2.0 * 3.141592653589793 * freq * static_cast<double>(i) / kSampleRate));
+        buf[static_cast<size_t>(i)] = v;
+        bufR[static_cast<size_t>(i)] = v;
+    }
+    for (int b = 0; b < 40; ++b)
+        for (int off = 0; off < n; off += kBlock)
+            eng.process(buf.data() + off, bufR.data() + off, std::min(kBlock, n - off));
+    const double fund = goertzelMag(buf, freq, n);
+    double harmSq = 0.0;
+    for (int h = 2; h <= 10; ++h)
+        harmSq += std::pow(goertzelMag(buf, freq * h, n), 2);
+    return std::sqrt(harmSq) / fund * 100.0;
+}
+
+void testPreDriveAndLowWarm()
+{
+    // (a) Macro 100% Hard must be far hotter than before the redesign
+    // (old: THD 4.44% at 1 kHz, amp 0.5). Measured after: 41.89%.
+    {
+        const auto t = sdblast::macroTargets(3);
+        auto s = baseSettings();
+        s.macro = 100.0f;
+        s.warmDrive = t.warm;
+        s.hardDrive = t.hard;
+        s.compAmount = t.comp;
+        s.subProtect = true;
+        const double thd = measureThd(s, 1000.0, 0.5f);
+        std::cout << "  Macro 100% Hard THD 1 kHz: " << thd << "% (was 4.44%)\n";
+        CHECK(thd > 20.0);
+    }
+    // (a2) Macro 100% Warm: measured 31.75% (was 9.38%).
+    {
+        const auto t = sdblast::macroTargets(0);
+        auto s = baseSettings();
+        s.macro = 100.0f;
+        s.warmDrive = t.warm;
+        s.hardDrive = t.hard;
+        s.compAmount = t.comp;
+        s.subProtect = true;
+        const double thd = measureThd(s, 1000.0, 0.5f);
+        std::cout << "  Macro 100% Warm THD 1 kHz: " << thd << "% (was 9.38%)\n";
+        CHECK(thd > 20.0);
+    }
+    // (b) 100 Hz, Warm 100% + Hard 100%, Sub Protect ON: the low band
+    // now gets 50% Warm, so THD rises from 7.24% (measured 10.12%).
+    {
+        auto s = baseSettings();
+        s.macro = 0.0f;
+        s.warmDrive = 100.0f;
+        s.hardDrive = 100.0f;
+        s.subProtect = true;
+        s.subBypassHz = 90.0f;
+        const double thd = measureThd(s, 100.0, 0.5f);
+        std::cout << "  100 Hz W100+H100 Sub ON THD: " << thd << "% (was 7.24%)\n";
+        CHECK(thd > 8.0);
+    }
+    // (b2) 50 Hz, same settings: the kick fundamental itself is now
+    // saturated by the low-band Warm (measured 52.95%).
+    {
+        auto s = baseSettings();
+        s.macro = 0.0f;
+        s.warmDrive = 100.0f;
+        s.hardDrive = 100.0f;
+        s.subProtect = true;
+        s.subBypassHz = 90.0f;
+        const double thd = measureThd(s, 50.0, 0.5f);
+        std::cout << "  50 Hz W100+H100 Sub ON THD: " << thd << "%\n";
+        CHECK(thd > 30.0);
+    }
+    std::cout << "  [OK] Macro pre-drive + low-band Warm (gabber redesign)\n";
 }
 
 void testCompParams()
@@ -323,6 +427,7 @@ int main()
 {
     std::cout << "Running BlastEngineTest...\n";
     testMacroTargets();
+    testPreDriveAndLowWarm();
     testCompParams();
     testSilence();
     testNullMixZero();

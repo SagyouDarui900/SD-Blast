@@ -7,7 +7,8 @@
 // Signal flow (per sample, at the rate the engine is prepared at):
 //   input gain -> low mono (optional, 140 Hz) -> sub-protect split
 //   (Linkwitz-Riley 2nd-order low-pass; the low band bypasses the
-//   crush / LPF / compressor) -> Warm (tanh soft saturation, small
+//   Hard clip / LPF / compressor but gets 50% Warm) -> Warm (tanh
+//   soft saturation, small
 //   asymmetric component) and Hard (asymmetric hard clip) blended
 //   in parallel -> resonant low-pass -> linked compressor
 //   -> safety limiter (-0.2 dBFS, 100 ms release, plus a hard clamp
@@ -51,11 +52,11 @@ inline MacroTargets macroTargets(int character) noexcept
 {
     switch (character)
     {
-        case 0: return { 50.0f,  0.0f, 35.0f }; // Warm
-        case 1: return { 30.0f, 20.0f, 60.0f }; // Punch
-        case 2: return { 15.0f, 25.0f, 40.0f }; // Bright
-        case 3: return { 35.0f, 60.0f, 50.0f }; // Hard
-        default: return { 50.0f, 0.0f, 35.0f };
+        case 0: return { 100.0f,  0.0f, 35.0f }; // Warm
+        case 1: return { 50.0f, 40.0f, 60.0f }; // Punch
+        case 2: return { 30.0f, 50.0f, 40.0f }; // Bright
+        case 3: return { 50.0f, 80.0f, 60.0f }; // Hard
+        default: return { 100.0f, 0.0f, 35.0f };
     }
 }
 
@@ -106,7 +107,7 @@ struct BlastSettings
     bool  subProtect = true;
     float subBypassHz = 90.0f;  // 40 .. 200 Hz
     bool  lowMono = false;      // 140 Hz fixed
-    float warmDrive = 15.0f;    // 0 .. 100 % (effective value)
+    float warmDrive = 25.0f;    // 0 .. 100 % (effective value)
     float hardDrive = 0.0f;     // 0 .. 100 % (effective value)
     float lpfCutoffHz = 20000.0f; // 20 .. 20000 Hz
     float lpfRes = 0.0f;        // 0 .. 100 %
@@ -192,6 +193,18 @@ public:
         const float warmW = settings_.warmDrive * 0.01f;
         const float hardW = settings_.hardDrive * 0.01f;
         const float driveSum = warmW + hardW;
+        // Macro-linked pre-drive (spec 5.2): 12 dB * (Macro/100)^3
+        // into the crush stages only (Macro 100 -> +12 dB, 70 -> +4.1 dB,
+        // 30 -> +0.3 dB). The cubic curve keeps low Macro settings
+        // clean: a linear 0-12 dB ramp would already add +3.6 dB at
+        // Macro 30%, pushing the Auto-Gain correction a quiet signal
+        // driven hard by Warm needs past its +/-12 dB limit (measured
+        // +3.9 dB residual). It is applied inside the crush paths (not
+        // to the clean signal), so Macro 0% stays clean and Mix 0%
+        // still returns the input unchanged.
+        const float macroFrac = settings_.macro * 0.01f;
+        const float preDriveDb = 12.0f * macroFrac * macroFrac * macroFrac;
+        const float preDrive = std::pow(10.0f, preDriveDb / 20.0f);
         const float ceilingLin = (settings_.safetyCeiling == 1)
             ? std::pow(10.0f, -0.2f / 20.0f) : 10.0f;
 
@@ -247,17 +260,30 @@ public:
                 highR = subHp_[2].process(subHp_[3].process(xR));
             }
 
-            // Warm / Hard in parallel on the high band only.
+            // Warm / Hard in parallel on the high band, driven harder
+            // by the Macro-linked pre-drive (see above).
             float crushedL = highL;
             float crushedR = highR;
             if (driveSum > 0.0f)
             {
-                const float wL = warmShape(highL, warmW);
-                const float wR = warmShape(highR, warmW);
-                const float hL = hardShape(highL, hardW);
-                const float hR = hardShape(highR, hardW);
+                const float wL = warmShape(highL * preDrive, warmW);
+                const float wR = warmShape(highR * preDrive, warmW);
+                const float hL = hardShape(highL * preDrive, hardW);
+                const float hR = hardShape(highR * preDrive, hardW);
                 crushedL = (warmW * wL + hardW * hL) / driveSum;
                 crushedR = (warmW * wR + hardW * hR) / driveSum;
+            }
+
+            // Low band also gets some crush (spec 5.7): 50% Warm on
+            // the protected low band, so a gabber kick's fundamental
+            // (50-150 Hz) gets harmonics instead of passing clean.
+            // Hard clip is not applied to the low band, keeping the
+            // bottom end from turning to mush. With Warm at 0% the
+            // low band is untouched, as before.
+            if (settings_.subProtect && warmW > 0.0f)
+            {
+                lowL = 0.5f * lowL + 0.5f * warmShape(lowL * preDrive, warmW);
+                lowR = 0.5f * lowR + 0.5f * warmShape(lowR * preDrive, warmW);
             }
 
             // Resonant low-pass on the crushed high band.

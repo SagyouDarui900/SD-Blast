@@ -70,7 +70,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SDBlastAudioProcessor::creat
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID(paramWarmDrive, 1), "Warm Drive",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 15.0f));
+        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 25.0f));
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID(paramHardDrive, 1), "Hard Drive",
@@ -126,6 +126,7 @@ juce::String SDBlastAudioProcessor::getPresetName(int presetIndex)
         case 2: return "Drum Punch";
         case 3: return "Bass Hard";
         case 4: return "Pluck Bright";
+        case 5: return "Gabber Kick";
         default: return "Default";
     }
 }
@@ -134,11 +135,11 @@ void SDBlastAudioProcessor::applyPreset(juce::AudioProcessorValueTreeState& apvt
 {
     // character, macro, warm, hard, comp, lpfCutoff, subBypass, mix
     // (spec section 7). All other parameters are reset to their
-    // defaults: input 0 dB, sub protect on, low mono off, LPF res 0,
-    // thick off, oversampling 2x, auto-gain on, ceiling -0.2 dB,
-    // output 0 dB, bypass off.
+    // defaults: input 0 dB, sub protect on (except Gabber Kick),
+    // low mono off, LPF res 0, thick off, oversampling 2x,
+    // auto-gain on, ceiling -0.2 dB, output 0 dB, bypass off.
     auto setAll = [&](int character, float macro, float warm, float hard, float comp,
-                      float lpfCutoff, float subBypass, float mix)
+                      float lpfCutoff, float subBypass, float mix, bool subProtect = true)
     {
         setPlain(apvts, paramCharacter, static_cast<float>(character));
         setPlain(apvts, paramMacro, macro);
@@ -149,7 +150,7 @@ void SDBlastAudioProcessor::applyPreset(juce::AudioProcessorValueTreeState& apvt
         setPlain(apvts, paramSubBypass, subBypass);
         setPlain(apvts, paramMix, mix);
         setPlain(apvts, paramInputDrive, 0.0f);
-        setPlain(apvts, paramSubProtect, 1.0f);
+        setPlain(apvts, paramSubProtect, subProtect ? 1.0f : 0.0f);
         setPlain(apvts, paramLowMono, 0.0f);
         setPlain(apvts, paramLpfRes, 0.0f);
         setPlain(apvts, paramThick, 0.0f);
@@ -165,8 +166,9 @@ void SDBlastAudioProcessor::applyPreset(juce::AudioProcessorValueTreeState& apvt
         case 2: setAll(1, 40.0f, 20.0f, 10.0f, 40.0f, 18000.0f, 90.0f, 100.0f); break; // Drum Punch
         case 3: setAll(3, 35.0f, 20.0f, 30.0f, 35.0f, 12000.0f, 90.0f, 80.0f); break;  // Bass Hard
         case 4: setAll(2, 30.0f, 10.0f, 15.0f, 25.0f, 20000.0f, 120.0f, 100.0f); break; // Pluck Bright
+        case 5: setAll(3, 70.0f, 50.0f, 65.0f, 60.0f, 12000.0f, 90.0f, 100.0f, false); break; // Gabber Kick
         case 0: // Default
-        default: setAll(0, 30.0f, 15.0f, 0.0f, 25.0f, 20000.0f, 90.0f, 100.0f); break;
+        default: setAll(0, 30.0f, 25.0f, 0.0f, 25.0f, 20000.0f, 90.0f, 100.0f); break;
     }
 }
 

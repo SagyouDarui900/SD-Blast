@@ -54,11 +54,12 @@ Bypass は仕様書の 17 項目にはないが、SD-Maxi と同じく追加し�
 
 | プリセット | Character | Macro | Warm | Hard | Comp | LPF Cutoff | Sub | Mix |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| Default | Warm | 30% | 15% | 0% | 25% | 20 kHz | On 90 Hz | 100% |
+| Default | Warm | 30% | 25% | 0% | 25% | 20 kHz | On 90 Hz | 100% |
 | Warm Glue | Warm | 35% | 25% | 0% | 30% | 20 kHz | On 90 Hz | 100% |
 | Drum Punch | Punch | 40% | 20% | 10% | 40% | 18 kHz | On 90 Hz | 100% |
 | Bass Hard | Hard | 35% | 20% | 30% | 35% | 12 kHz | On 90 Hz | 80% |
 | Pluck Bright | Bright | 30% | 10% | 15% | 25% | 20 kHz | On 120 Hz | 100% |
+| Gabber Kick | Hard | 70% | 50% | 65% | 60% | 12 kHz | Off | 100% |
 
 ## UI
 

@@ -364,7 +364,7 @@ void testMacroLink()
     juce::MidiBuffer midi;
     fillSine(buffer, 0.5f, 1000.0);
     proc.processBlock(buffer, midi);
-    checkNear(proc.getEffectiveWarm(), 50.0f, 0.5f, "macro 100% Warm effective warm");
+    checkNear(proc.getEffectiveWarm(), 100.0f, 0.5f, "macro 100% Warm effective warm");
     checkNear(proc.getEffectiveHard(), 0.0f, 0.5f, "macro 100% Warm effective hard");
     checkNear(proc.getEffectiveComp(), 35.0f, 0.5f, "macro 100% Warm effective comp");
 
@@ -378,7 +378,7 @@ void testMacroLink()
     // Moving Macro re-links all three.
     proc.noteMacroEdit();
     proc.processBlock(buffer, midi);
-    checkNear(proc.getEffectiveWarm(), 50.0f, 0.5f, "macro re-links Warm");
+    checkNear(proc.getEffectiveWarm(), 100.0f, 0.5f, "macro re-links Warm");
     std::cout << "  [OK] Macro link / unlink / re-link (spec 5.2)\n";
 }
 
@@ -407,10 +407,30 @@ void testPresetApply()
     proc.notePresetApplied();
     checkNear(getPlain(proc, "character"), 0.0f, 0.01f, "Default character");
     checkNear(getPlain(proc, "macro"), 30.0f, 0.1f, "Default macro");
-    checkNear(getPlain(proc, "warm_drive"), 15.0f, 0.1f, "Default warm");
+    checkNear(getPlain(proc, "warm_drive"), 25.0f, 0.1f, "Default warm");
     checkNear(getPlain(proc, "mix"), 100.0f, 0.5f, "Default mix");
 
-    std::cout << "  [OK] preset application (Bass Hard / Pluck Bright / Default)\n";
+    // Gabber Kick is the 6th preset (index 5); the first five keep
+    // their indices and names.
+    CHECK(SDBlastAudioProcessor::getNumPresets() == 6);
+    CHECK(SDBlastAudioProcessor::getPresetName(0) == "Default");
+    CHECK(SDBlastAudioProcessor::getPresetName(1) == "Warm Glue");
+    CHECK(SDBlastAudioProcessor::getPresetName(2) == "Drum Punch");
+    CHECK(SDBlastAudioProcessor::getPresetName(3) == "Bass Hard");
+    CHECK(SDBlastAudioProcessor::getPresetName(4) == "Pluck Bright");
+    CHECK(SDBlastAudioProcessor::getPresetName(5) == "Gabber Kick");
+    SDBlastAudioProcessor::applyPreset(proc.getAPVTS(), 5); // Gabber Kick
+    proc.notePresetApplied();
+    checkNear(getPlain(proc, "character"), 3.0f, 0.01f, "Gabber Kick character");
+    checkNear(getPlain(proc, "macro"), 70.0f, 0.1f, "Gabber Kick macro");
+    checkNear(getPlain(proc, "warm_drive"), 50.0f, 0.1f, "Gabber Kick warm");
+    checkNear(getPlain(proc, "hard_drive"), 65.0f, 0.1f, "Gabber Kick hard");
+    checkNear(getPlain(proc, "comp_amount"), 60.0f, 0.1f, "Gabber Kick comp");
+    checkNear(getPlain(proc, "lpf_cutoff"), 12000.0f, 50.0f, "Gabber Kick LPF");
+    checkNear(getPlain(proc, "sub_protect"), 0.0f, 0.01f, "Gabber Kick sub protect off");
+    checkNear(getPlain(proc, "mix"), 100.0f, 0.5f, "Gabber Kick mix");
+
+    std::cout << "  [OK] preset application (Bass Hard / Pluck Bright / Default / Gabber Kick)\n";
 }
 
 void testBypass()

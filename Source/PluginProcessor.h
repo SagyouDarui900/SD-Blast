@@ -66,7 +66,7 @@ public:
     // Presets (spec section 7). Index: 0 Default, 1 Warm Glue,
     // 2 Drum Punch, 3 Bass Hard, 4 Pluck Bright.
     static void applyPreset(juce::AudioProcessorValueTreeState& apvts, int presetIndex);
-    static int getNumPresets() noexcept { return 5; }
+    static int getNumPresets() noexcept { return 6; }
     static juce::String getPresetName(int presetIndex);
 
     // Parameter IDs (spec 5.3, 17 items, plus bypass like SD-Maxi)
