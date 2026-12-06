@@ -1,35 +1,27 @@
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <iomanip>
 #include <sstream>
+#include "../BlastEngine.h"
 #include "../PluginProcessor.h"
 #include "RetroLookAndFeel.h"
 
 namespace sdblast
 {
 
-// Waveform + GR scope for the SD-Verb-style editor.
-// The editor's timer calls sample() at 30 Hz; each call reads the
-// processor's IN / OUT peak and GR atomics (message thread only) and
-// appends one point to a 160-point ring buffer. No audio-thread FIFO
-// is needed: the processor already publishes the peaks.
-//
-// Layout inside this component: a top strip (24 px, scaled by the
-// editor) is left free for the preset / A / B / RND / BYPASS controls,
-// which the editor positions over this component. The scope plot and
-// the "WAVEFORM" badge are drawn below that strip.
+// Low-overhead Crush Transfer Curve + Tone/Filter Response + GR/Peak monitor.
+// Paths are cached and only recomputed when parameters or component size change;
+// repaint() is skipped completely while idle so resting UI CPU stays near zero.
 class BlastVisualizer : public juce::Component
 {
 public:
-    static constexpr int kScopePoints = 160;
-
     BlastVisualizer(SDBlastAudioProcessor& proc, RetroLookAndFeel& laf)
         : processor(proc), lookAndFeel(laf)
     {
-        history.fill({ 0.0f, 0.0f, 0.0f });
         setName("visualizer");
         setOpaque(false);
     }
@@ -38,13 +30,71 @@ public:
     {
         const float heldIn  = processor.consumeHeldInPeakDb();
         const float heldOut = processor.consumeHeldOutPeakDb();
-        const float inDb  = (heldIn > -99.9f) ? heldIn : processor.getInPeakDb();
-        const float outDb = (heldOut > -99.9f) ? heldOut : processor.getOutPeakDb();
-        const float grDb  = processor.getGainReductionDb();
+        const float rawIn   = (heldIn > -99.9f) ? heldIn : processor.getInPeakDb();
+        const float rawOut  = (heldOut > -99.9f) ? heldOut : processor.getOutPeakDb();
+        const float rawGr   = processor.getGainReductionDb();
 
-        history[static_cast<size_t>(writeIdx)] = { inDb, outDb, grDb };
-        writeIdx = (writeIdx + 1) % kScopePoints;
+        auto& apvts = processor.getAPVTS();
+        const float warm       = processor.getEffectiveWarm();
+        const float hard       = processor.getEffectiveHard();
+        const float macro      = apvts.getRawParameterValue(SDBlastAudioProcessor::paramMacro)->load(std::memory_order_relaxed);
+        const float inputDrive = apvts.getRawParameterValue(SDBlastAudioProcessor::paramInputDrive)->load(std::memory_order_relaxed);
+        const float lpfCut     = apvts.getRawParameterValue(SDBlastAudioProcessor::paramLpfCutoff)->load(std::memory_order_relaxed);
+        const float lpfRes     = apvts.getRawParameterValue(SDBlastAudioProcessor::paramLpfRes)->load(std::memory_order_relaxed);
+        const float subBypass  = apvts.getRawParameterValue(SDBlastAudioProcessor::paramSubBypass)->load(std::memory_order_relaxed);
+        const bool  subProt    = apvts.getRawParameterValue(SDBlastAudioProcessor::paramSubProtect)->load(std::memory_order_relaxed) > 0.5f;
+        const int   character  = static_cast<int>(apvts.getRawParameterValue(SDBlastAudioProcessor::paramCharacter)->load(std::memory_order_relaxed));
+        const bool  bypassed   = apvts.getRawParameterValue(SDBlastAudioProcessor::paramBypass)->load(std::memory_order_relaxed) > 0.5f;
+        const bool  preDriveOn = processor.isWarmLinked() || processor.isHardLinked();
+
+        const float nextIn  = (rawIn > smoothInDb)   ? rawIn  : (smoothInDb * 0.72f + rawIn * 0.28f);
+        const float nextOut = (rawOut > smoothOutDb) ? rawOut : (smoothOutDb * 0.72f + rawOut * 0.28f);
+        const float nextGr  = (rawGr > smoothGrDb)   ? rawGr  : (smoothGrDb * 0.75f + rawGr * 0.25f);
+
+        const bool curveDirty = !cacheValid
+            || warm != cachedWarm || hard != cachedHard || macro != cachedMacro
+            || inputDrive != cachedInputDrive || character != cachedChar
+            || preDriveOn != cachedPreDriveOn;
+        const bool toneDirty = !cacheValid
+            || lpfCut != cachedLpfCut || lpfRes != cachedLpfRes
+            || subBypass != cachedSubBypass || subProt != cachedSubProt
+            || character != cachedChar;
+        const bool metersChanged = bypassed != cachedBypassed
+            || std::abs(nextIn - smoothInDb) > 0.15f
+            || std::abs(nextOut - smoothOutDb) > 0.15f
+            || std::abs(nextGr - smoothGrDb) > 0.05f;
+
+        smoothInDb  = (nextIn < -99.0f)  ? -100.0f : nextIn;
+        smoothOutDb = (nextOut < -99.0f) ? -100.0f : nextOut;
+        smoothGrDb  = (nextGr < 0.02f)   ? 0.0f    : nextGr;
+
+        if (!curveDirty && !toneDirty && !metersChanged)
+            return;
+
+        cachedWarm       = warm;
+        cachedHard       = hard;
+        cachedMacro      = macro;
+        cachedInputDrive = inputDrive;
+        cachedLpfCut     = lpfCut;
+        cachedLpfRes     = lpfRes;
+        cachedSubBypass  = subBypass;
+        cachedSubProt    = subProt;
+        cachedChar       = character;
+        cachedBypassed   = bypassed;
+        cachedPreDriveOn = preDriveOn;
+
+        if (curveDirty)
+            curvePathDirty = true;
+        if (toneDirty)
+            tonePathDirty = true;
+        cacheValid = true;
         repaint();
+    }
+
+    void resized() override
+    {
+        curvePathDirty = true;
+        tonePathDirty = true;
     }
 
     void paint(juce::Graphics& g) override
@@ -52,123 +102,297 @@ public:
         const auto& pal = lookAndFeel.getCurrentPalette();
         const auto bounds = getLocalBounds().toFloat();
 
-        // Header badge: WAVEFORM (top-left, below the editor's top strip
-        // is not needed: the badge sits in the top strip's left part,
-        // the editor's buttons occupy the right part).
+        // Header badge (top-left over top strip).
         const float badgeH = 17.0f;
-        const float badgeW = juce::jmin(120.0f, bounds.getWidth() * 0.4f);
+        const float badgeW = juce::jmin(124.0f, bounds.getWidth() * 0.35f);
         const auto badgeRect = juce::Rectangle<float>(bounds.getX() + 6.0f, bounds.getY() + 5.0f, badgeW, badgeH);
-        g.setColour(pal.mainAccent);
+        g.setColour(cachedBypassed ? pal.textDisabled : pal.mainAccent);
         g.fillRoundedRectangle(badgeRect, badgeH * 0.5f);
         g.setColour(pal.textInverted);
-        g.setFont(lookAndFeel.getHeavyFontOptions(9.8f));
-        g.drawFittedText("WAVEFORM", badgeRect.reduced(6.0f, 0.0f).toNearestInt(),
+        g.setFont(lookAndFeel.getHeavyFontOptions(9.5f));
+        g.drawFittedText(cachedBypassed ? "BYPASSED" : "CRUSH & TONE",
+                         badgeRect.reduced(6.0f, 0.0f).toNearestInt(),
                          juce::Justification::centred, 1, 0.85f);
 
-        // Plot area: below the top strip, with a left gutter for dB labels.
-        const float labelW = 34.0f;
-        const auto plotArea = juce::Rectangle<float>(bounds.getX() + labelW, bounds.getY() + 28.0f,
-                                                     bounds.getWidth() - labelW - 6.0f,
-                                                     bounds.getHeight() - 28.0f - 6.0f);
-        if (plotArea.getWidth() <= 4.0f || plotArea.getHeight() <= 4.0f)
+        const auto content = juce::Rectangle<float>(bounds.getX() + 6.0f, bounds.getY() + 28.0f,
+                                                    bounds.getWidth() - 12.0f,
+                                                    bounds.getHeight() - 34.0f);
+        if (content.getWidth() <= 20.0f || content.getHeight() <= 20.0f)
             return;
 
-        // Grid lines: 0 dB, -24 dB, -48 dB.
-        g.setColour(pal.subDecor);
-        const float y0db  = plotArea.getY();
-        const float y24db = plotArea.getY() + plotArea.getHeight() * 0.4f;
-        const float y48db = plotArea.getY() + plotArea.getHeight() * 0.8f;
-        g.drawHorizontalLine(static_cast<int>(y0db),  plotArea.getX(), plotArea.getRight());
-        g.drawHorizontalLine(static_cast<int>(y24db), plotArea.getX(), plotArea.getRight());
-        g.drawHorizontalLine(static_cast<int>(y48db), plotArea.getX(), plotArea.getRight());
+        const float gap = 8.0f;
+        const float curveW = std::floor(content.getWidth() * 0.36f);
+        const auto curveRect = juce::Rectangle<float>(content.getX(), content.getY(), curveW, content.getHeight());
+        const auto toneRect  = juce::Rectangle<float>(curveRect.getRight() + gap, content.getY(),
+                                                      content.getRight() - (curveRect.getRight() + gap),
+                                                      content.getHeight());
 
-        g.setColour(pal.textMain);
-        g.setFont(lookAndFeel.getNumericFontOptions(10.5f));
-        g.drawText("0dB",   juce::Rectangle<float>(bounds.getX(), y0db - 6.0f,  labelW - 4.0f, 12.0f), juce::Justification::centredRight, false);
-        g.drawText("-24dB", juce::Rectangle<float>(bounds.getX(), y24db - 6.0f, labelW - 4.0f, 12.0f), juce::Justification::centredRight, false);
-        g.drawText("-48dB", juce::Rectangle<float>(bounds.getX(), y48db - 6.0f, labelW - 4.0f, 12.0f), juce::Justification::centredRight, false);
+        if (curvePathDirty)
+            rebuildCurvePath(curveRect);
+        if (tonePathDirty)
+            rebuildTonePath(toneRect);
 
-        auto dbToY = [&plotArea](float db) -> float
+        const float alphaDim = cachedBypassed ? 0.42f : 1.0f;
+
+        // --- Left Pane: Waveshaper Transfer Curve ---
         {
-            const float norm = juce::jlimit(0.0f, 1.0f, (db + 60.0f) / 60.0f);
-            return plotArea.getBottom() - norm * plotArea.getHeight();
-        };
+            g.setColour(pal.subDecor);
+            g.drawRect(curveRect, 1.0f);
+            g.drawHorizontalLine(static_cast<int>(curveRect.getCentreY()), curveRect.getX(), curveRect.getRight());
+            g.drawVerticalLine(static_cast<int>(curveRect.getCentreX()), curveRect.getY(), curveRect.getBottom());
+            g.drawLine(curveRect.getX(), curveRect.getBottom(), curveRect.getRight(), curveRect.getY(), 1.0f);
 
-        juce::Path inPath;
-        juce::Path outFillPath;
-        juce::Path outStrokePath;
+            g.setColour(pal.mainAccent.withMultipliedAlpha(alphaDim));
+            g.strokePath(cachedCurvePath, juce::PathStrokeType(2.0f));
 
-        const float stepX = plotArea.getWidth() / static_cast<float>(kScopePoints - 1);
-        inPath.startNewSubPath(plotArea.getX(), plotArea.getBottom());
-        outFillPath.startNewSubPath(plotArea.getX(), plotArea.getBottom());
+            // Active input amplitude ball along transfer curve.
+            if (!cachedBypassed && smoothInDb > -60.0f)
+            {
+                const float inAmp = juce::jlimit(0.0f, 1.0f, std::pow(10.0f, smoothInDb / 20.0f));
+                const float outAmp = juce::jlimit(-1.0f, 1.0f, evalTransfer(inAmp));
+                const float bx = curveRect.getCentreX() + inAmp * (curveRect.getWidth() * 0.48f);
+                const float by = curveRect.getCentreY() - outAmp * (curveRect.getHeight() * 0.46f);
+                g.setColour(pal.textMain);
+                g.fillEllipse(bx - 3.5f, by - 3.5f, 7.0f, 7.0f);
+            }
 
-        float maxGr = 0.0f;
-        for (int i = 0; i < kScopePoints; ++i)
-        {
-            const int idx = (writeIdx + i) % kScopePoints;
-            const auto& pt = history[static_cast<size_t>(idx)];
-            const float x = plotArea.getX() + static_cast<float>(i) * stepX;
-            const float yIn  = dbToY(pt.inDb);
-            const float yOut = dbToY(pt.outDb);
-            maxGr = juce::jmax(maxGr, pt.grDb);
-
-            inPath.lineTo(x, yIn);
-            outFillPath.lineTo(x, yOut);
-            if (i == 0)
-                outStrokePath.startNewSubPath(x, yOut);
-            else
-                outStrokePath.lineTo(x, yOut);
-        }
-        inPath.lineTo(plotArea.getRight(), plotArea.getBottom());
-        inPath.closeSubPath();
-        outFillPath.lineTo(plotArea.getRight(), plotArea.getBottom());
-        outFillPath.closeSubPath();
-
-        // Layer 1: IN peak (opaque subDecor).
-        g.setColour(pal.subDecor);
-        g.fillPath(inPath);
-
-        // Layer 2: OUT peak (opaque mainAccent + crisp contour).
-        g.setColour(pal.mainAccent);
-        g.fillPath(outFillPath);
-        g.setColour(pal.textMain);
-        g.strokePath(outStrokePath, juce::PathStrokeType(1.5f));
-
-        // Baseline.
-        g.setColour(pal.textMain);
-        g.drawLine(plotArea.getX(), plotArea.getBottom(), plotArea.getRight(), plotArea.getBottom(), 1.2f);
-
-        // GR bar at the top of the plot (0..-24 dB of reduction).
-        if (maxGr > 0.05f)
-        {
-            const float barHeight = juce::jmax(3.0f, juce::jlimit(0.0f, 1.0f, maxGr / 24.0f) * (plotArea.getHeight() * 0.25f));
-            g.setColour(pal.headerBandBg);
-            g.fillRect(plotArea.getX(), plotArea.getY(), plotArea.getWidth(), barHeight);
+            g.setColour(pal.textDisabled);
+            g.setFont(lookAndFeel.getNumericFontOptions(9.5f));
+            g.drawText("SHAPER", curveRect.reduced(4.0f, 2.0f), juce::Justification::topLeft, false);
         }
 
-        // GR readout (top-right of the plot area).
-        std::ostringstream ss;
-        ss << "GR -" << std::fixed << std::setprecision(1) << maxGr << " dB";
-        g.setFont(lookAndFeel.getNumericFontOptions(11.0f));
-        g.setColour(maxGr > 12.0f ? pal.grHigh : (maxGr > 6.0f ? pal.grMid : pal.textMain));
-        g.drawText(juce::String(ss.str()),
-                   juce::Rectangle<float>(plotArea.getX(), plotArea.getY() + 2.0f, plotArea.getWidth() - 4.0f, 14.0f),
-                   juce::Justification::centredRight, false);
+        // --- Right Pane: Tone / Filter Response + Meters ---
+        {
+            const float meterBarH = 14.0f;
+            const auto plotRect = toneRect.withTrimmedBottom(meterBarH + 4.0f);
+            const auto meterRect = juce::Rectangle<float>(toneRect.getX(), plotRect.getBottom() + 4.0f,
+                                                          toneRect.getWidth(), meterBarH);
+
+            // Horizontal 0 dB & -12 dB lines
+            g.setColour(pal.subDecor);
+            g.drawRect(plotRect, 1.0f);
+            const float y0 = plotRect.getY() + plotRect.getHeight() * 0.25f;
+            const float y12 = plotRect.getY() + plotRect.getHeight() * 0.625f;
+            g.drawHorizontalLine(static_cast<int>(y0), plotRect.getX(), plotRect.getRight());
+            g.drawHorizontalLine(static_cast<int>(y12), plotRect.getX(), plotRect.getRight());
+
+            // Sub-protect vertical marker
+            if (cachedSubProt)
+            {
+                const float subX = freqToX(cachedSubBypass, plotRect);
+                g.setColour(pal.textMain.withAlpha(0.45f));
+                g.drawVerticalLine(static_cast<int>(subX), plotRect.getY(), plotRect.getBottom());
+            }
+
+            // Frequency response curve
+            g.setColour(pal.mainAccent.withMultipliedAlpha(0.22f * alphaDim));
+            g.fillPath(cachedToneFillPath);
+            g.setColour(pal.mainAccent.withMultipliedAlpha(alphaDim));
+            g.strokePath(cachedToneStrokePath, juce::PathStrokeType(2.0f));
+
+            g.setColour(pal.textDisabled);
+            g.setFont(lookAndFeel.getNumericFontOptions(9.5f));
+            g.drawText("TONE / LPF", plotRect.reduced(4.0f, 2.0f), juce::Justification::topLeft, false);
+
+            // GR readout (top-right inside plot)
+            std::ostringstream ss;
+            ss << "GR -" << std::fixed << std::setprecision(1) << smoothGrDb << " dB";
+            g.setFont(lookAndFeel.getNumericFontOptions(10.5f));
+            g.setColour(smoothGrDb > 12.0f ? pal.grHigh : (smoothGrDb > 6.0f ? pal.grMid : pal.textMain));
+            g.drawText(juce::String(ss.str()), plotRect.reduced(4.0f, 2.0f), juce::Justification::topRight, false);
+
+            // Bottom strip inside right pane: IN / OUT / GR compact horizontal bars
+            const float thirdW = (meterRect.getWidth() - 8.0f) / 3.0f;
+            auto drawMiniBar = [&](juce::Rectangle<float> r, const char* tag, float norm, juce::Colour col)
+            {
+                g.setColour(pal.subDecor);
+                g.drawRect(r, 1.0f);
+                const float fillW = juce::jlimit(0.0f, 1.0f, norm) * (r.getWidth() - 2.0f);
+                if (fillW > 0.5f)
+                {
+                    g.setColour(col.withMultipliedAlpha(alphaDim));
+                    g.fillRect(r.getX() + 1.0f, r.getY() + 1.0f, fillW, r.getHeight() - 2.0f);
+                }
+                g.setColour(pal.textMain);
+                g.setFont(lookAndFeel.getNumericFontOptions(9.0f));
+                g.drawText(tag, r.reduced(4.0f, 0.0f), juce::Justification::centredLeft, false);
+            };
+
+            const float inNorm  = juce::jlimit(0.0f, 1.0f, (smoothInDb + 60.0f) / 60.0f);
+            const float outNorm = juce::jlimit(0.0f, 1.0f, (smoothOutDb + 60.0f) / 60.0f);
+            const float grNorm  = juce::jlimit(0.0f, 1.0f, smoothGrDb / 24.0f);
+            drawMiniBar(meterRect.withWidth(thirdW), "IN", inNorm, pal.subDecor.darker(0.2f));
+            drawMiniBar(meterRect.withX(meterRect.getX() + thirdW + 4.0f).withWidth(thirdW), "OUT", outNorm, pal.mainAccent);
+            drawMiniBar(meterRect.withX(meterRect.getX() + (thirdW + 4.0f) * 2.0f).withWidth(thirdW), "GR", grNorm,
+                        smoothGrDb > 12.0f ? pal.grHigh : pal.grMid);
+        }
     }
 
 private:
-    struct ScopePoint
+    float evalTransfer(float x) const noexcept
     {
-        float inDb = -100.0f;
-        float outDb = -100.0f;
-        float grDb = 0.0f;
+        const float inGain = std::pow(10.0f, cachedInputDrive / 20.0f);
+        const float macroFrac = cachedPreDriveOn ? (cachedMacro * 0.01f) : 0.0f;
+        const float preDrive = std::pow(10.0f, (12.0f * macroFrac * macroFrac * macroFrac) / 20.0f);
+        const float driveIn = x * inGain * preDrive;
+
+        const float warmW = cachedWarm * 0.01f;
+        const float hardW = cachedHard * 0.01f;
+        const float driveSum = warmW + hardW;
+        if (driveSum <= 0.0f)
+            return std::clamp(x * inGain, -1.0f, 1.0f);
+
+        const float w = (warmW > 0.0f) ? BlastEngine::warmShape(driveIn, warmW) : x * inGain;
+        const float hGain = (1.0f + hardW * 2.5f) * ((cachedChar == 3) ? 1.2f : 1.0f);
+        const float hPos = 1.0f - 0.7f * hardW;
+        const float hNeg = hPos * 0.75f;
+        const float h = (hardW > 0.0f) ? std::clamp(driveIn * hGain, -hNeg, hPos) : x * inGain;
+
+        if (driveSum <= 1.0f)
+            return (1.0f - driveSum) * (x * inGain) + warmW * w + hardW * h;
+        return (warmW * w + hardW * h) / driveSum;
+    }
+
+    void rebuildCurvePath(const juce::Rectangle<float>& r)
+    {
+        cachedCurvePath.clear();
+        constexpr int kPts = 45;
+        for (int i = 0; i < kPts; ++i)
+        {
+            const float xNorm = -1.0f + 2.0f * static_cast<float>(i) / static_cast<float>(kPts - 1);
+            const float yNorm = juce::jlimit(-1.05f, 1.05f, evalTransfer(xNorm));
+            const float px = r.getCentreX() + xNorm * (r.getWidth() * 0.48f);
+            const float py = r.getCentreY() - yNorm * (r.getHeight() * 0.46f);
+            if (i == 0)
+                cachedCurvePath.startNewSubPath(px, py);
+            else
+                cachedCurvePath.lineTo(px, py);
+        }
+        curvePathDirty = false;
+    }
+
+    static float freqToX(float freqHz, const juce::Rectangle<float>& plotRect) noexcept
+    {
+        const float fMin = 40.0f, fMax = 20000.0f;
+        const float t = std::log(juce::jlimit(fMin, fMax, freqHz) / fMin) / std::log(fMax / fMin);
+        return plotRect.getX() + t * plotRect.getWidth();
+    }
+
+    struct BiquadMag
+    {
+        float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f, a1 = 0.0f, a2 = 0.0f;
+        float magAt(double freqHz, double sr) const noexcept
+        {
+            const double w = 2.0 * 3.141592653589793 * freqHz / sr;
+            const double c1 = std::cos(w), s1 = std::sin(w);
+            const double c2 = std::cos(2.0 * w), s2 = std::sin(2.0 * w);
+            const double numRe = b0 + b1 * c1 + b2 * c2;
+            const double numIm = -b1 * s1 - b2 * s2;
+            const double denRe = 1.0 + a1 * c1 + a2 * c2;
+            const double denIm = -a1 * s1 - a2 * s2;
+            const double denMag2 = std::max(1e-12, denRe * denRe + denIm * denIm);
+            return static_cast<float>(std::sqrt((numRe * numRe + numIm * numIm) / denMag2));
+        }
     };
+
+    void rebuildTonePath(const juce::Rectangle<float>& toneRect)
+    {
+        const auto plotRect = toneRect.withTrimmedBottom(18.0f);
+        cachedToneStrokePath.clear();
+        cachedToneFillPath.clear();
+        if (plotRect.getWidth() <= 4.0f || plotRect.getHeight() <= 4.0f)
+            return;
+
+        constexpr double kVisSr = 48000.0;
+        const float res = cachedLpfRes * 0.01f;
+        const float q = 0.70710678f + res * res * 7.3f;
+        const bool lpfBypass = (cachedLpfCut >= 20000.0f && cachedLpfRes <= 0.0f);
+
+        BiquadMag lpf {};
+        if (!lpfBypass)
+        {
+            const double w0 = 2.0 * 3.141592653589793 * static_cast<double>(cachedLpfCut) / kVisSr;
+            const double alpha = std::sin(w0) / (2.0 * static_cast<double>(q));
+            const double cosw = std::cos(w0);
+            const double a0 = 1.0 + alpha;
+            lpf.b0 = static_cast<float>((1.0 - cosw) / 2.0 / a0);
+            lpf.b1 = static_cast<float>((1.0 - cosw) / a0);
+            lpf.b2 = lpf.b0;
+            lpf.a1 = static_cast<float>(-2.0 * cosw / a0);
+            lpf.a2 = static_cast<float>((1.0 - alpha) / a0);
+        }
+
+        BiquadMag shelf {};
+        float charFreq = 3000.0f, charGainDb = 0.0f;
+        if (cachedChar == 1)      { charFreq = 2200.0f; charGainDb = 1.5f; }
+        else if (cachedChar == 2) { charFreq = 3500.0f; charGainDb = 3.0f; }
+        else if (cachedChar == 3) { charFreq = 2500.0f; charGainDb = 2.0f; }
+        if (charGainDb != 0.0f)
+        {
+            const double A = std::pow(10.0, static_cast<double>(charGainDb) / 40.0);
+            const double w0 = 2.0 * 3.141592653589793 * static_cast<double>(charFreq) / kVisSr;
+            const double cosw = std::cos(w0), sinw = std::sin(w0);
+            const double alpha = sinw / 1.4142135623730951;
+            const double twoSqrtAAlpha = 2.0 * std::sqrt(A) * alpha;
+            const double a0 = (A + 1.0) - (A - 1.0) * cosw + twoSqrtAAlpha;
+            shelf.b0 = static_cast<float>(A * ((A + 1.0) + (A - 1.0) * cosw + twoSqrtAAlpha) / a0);
+            shelf.b1 = static_cast<float>(-2.0 * A * ((A - 1.0) + (A + 1.0) * cosw) / a0);
+            shelf.b2 = static_cast<float>(A * ((A + 1.0) + (A - 1.0) * cosw - twoSqrtAAlpha) / a0);
+            shelf.a1 = static_cast<float>(2.0 * ((A - 1.0) - (A + 1.0) * cosw) / a0);
+            shelf.a2 = static_cast<float>(((A + 1.0) - (A - 1.0) * cosw - twoSqrtAAlpha) / a0);
+        }
+
+        // Map +8 dB (top) .. -24 dB (bottom) -> 0 dB sits at 25% from top.
+        auto dbToY = [&plotRect](float db) -> float
+        {
+            const float norm = juce::jlimit(0.0f, 1.0f, (db + 24.0f) / 32.0f);
+            return plotRect.getBottom() - norm * plotRect.getHeight();
+        };
+
+        constexpr int kPts = 48;
+        const double logRatio = std::log(20000.0 / 40.0);
+        cachedToneFillPath.startNewSubPath(plotRect.getX(), plotRect.getBottom());
+        for (int i = 0; i < kPts; ++i)
+        {
+            const double freq = 40.0 * std::exp(logRatio * static_cast<double>(i) / static_cast<double>(kPts - 1));
+            float mag = 1.0f;
+            if (!lpfBypass)
+                mag *= lpf.magAt(freq, kVisSr);
+            if (charGainDb != 0.0f)
+                mag *= shelf.magAt(freq, kVisSr);
+            const float db = 20.0f * std::log10(std::max(1e-4f, mag));
+            const float px = plotRect.getX() + (static_cast<float>(i) / static_cast<float>(kPts - 1)) * plotRect.getWidth();
+            const float py = dbToY(db);
+
+            if (i == 0)
+                cachedToneStrokePath.startNewSubPath(px, py);
+            else
+                cachedToneStrokePath.lineTo(px, py);
+            cachedToneFillPath.lineTo(px, py);
+        }
+        cachedToneFillPath.lineTo(plotRect.getRight(), plotRect.getBottom());
+        cachedToneFillPath.closeSubPath();
+        tonePathDirty = false;
+    }
 
     SDBlastAudioProcessor& processor;
     RetroLookAndFeel& lookAndFeel;
 
-    std::array<ScopePoint, kScopePoints> history {};
-    int writeIdx = 0;
+    float smoothInDb = -100.0f;
+    float smoothOutDb = -100.0f;
+    float smoothGrDb = 0.0f;
+
+    bool cacheValid = false;
+    bool curvePathDirty = true;
+    bool tonePathDirty = true;
+    float cachedWarm = 0.0f, cachedHard = 0.0f, cachedMacro = 0.0f, cachedInputDrive = 0.0f;
+    float cachedLpfCut = 20000.0f, cachedLpfRes = 0.0f, cachedSubBypass = 90.0f;
+    bool cachedSubProt = true, cachedBypassed = false, cachedPreDriveOn = false;
+    int cachedChar = 0;
+
+    juce::Path cachedCurvePath;
+    juce::Path cachedToneStrokePath;
+    juce::Path cachedToneFillPath;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BlastVisualizer)
 };

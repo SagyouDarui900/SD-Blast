@@ -129,25 +129,28 @@ juce::String SDBlastAudioProcessor::getPresetName(int presetIndex)
 {
     switch (presetIndex)
     {
-        case 0: return "Default";
-        case 1: return "Warm Glue";
-        case 2: return "Drum Punch";
-        case 3: return "Bass Hard";
-        case 4: return "Pluck Bright";
-        case 5: return "Gabber Kick";
+        case 0:  return "Default";
+        case 1:  return "Warm Glue";
+        case 2:  return "Drum Punch";
+        case 3:  return "Bass Hard";
+        case 4:  return "Pluck Bright";
+        case 5:  return "Gabber Kick";
+        case 6:  return "Drum Smash";
+        case 7:  return "Snare Snap";
+        case 8:  return "808 Sub Safe";
+        case 9:  return "Acid Reso";
+        case 10: return "Vocal Grit";
+        case 11: return "Lo-Fi Crush";
         default: return "Default";
     }
 }
 
 void SDBlastAudioProcessor::applyPreset(juce::AudioProcessorValueTreeState& apvts, int presetIndex)
 {
-    // character, macro, warm, hard, comp, lpfCutoff, subBypass, mix
-    // (spec section 7). All other parameters are reset to their
-    // defaults: input 0 dB, sub protect on (except Gabber Kick),
-    // low mono off, LPF res 0, thick off, oversampling 2x,
-    // auto-gain on, ceiling -0.2 dB, output 0 dB, bypass off.
     auto setAll = [&](int character, float macro, float warm, float hard, float comp,
-                      float lpfCutoff, float subBypass, float mix, bool subProtect = true)
+                      float lpfCutoff, float subBypass, float mix,
+                      bool subProtect = true, bool lowMono = false, float lpfRes = 0.0f,
+                      bool thick = false, bool autoGain = true, float inputDriveDb = 0.0f)
     {
         setPlain(apvts, paramCharacter, static_cast<float>(character));
         setPlain(apvts, paramMacro, macro);
@@ -157,26 +160,32 @@ void SDBlastAudioProcessor::applyPreset(juce::AudioProcessorValueTreeState& apvt
         setPlain(apvts, paramLpfCutoff, lpfCutoff);
         setPlain(apvts, paramSubBypass, subBypass);
         setPlain(apvts, paramMix, mix);
-        setPlain(apvts, paramInputDrive, 0.0f);
+        setPlain(apvts, paramInputDrive, inputDriveDb);
         setPlain(apvts, paramSubProtect, subProtect ? 1.0f : 0.0f);
-        setPlain(apvts, paramLowMono, 0.0f);
-        setPlain(apvts, paramLpfRes, 0.0f);
-        setPlain(apvts, paramThick, 0.0f);
+        setPlain(apvts, paramLowMono, lowMono ? 1.0f : 0.0f);
+        setPlain(apvts, paramLpfRes, lpfRes);
+        setPlain(apvts, paramThick, thick ? 1.0f : 0.0f);
         setPlain(apvts, paramOversampling, 1.0f); // 2x
-        setPlain(apvts, paramAutoGain, 1.0f);
+        setPlain(apvts, paramAutoGain, autoGain ? 1.0f : 0.0f);
         setPlain(apvts, paramSafetyCeiling, 1.0f); // -0.2 dB
         setPlain(apvts, paramOutput, 0.0f);
         setPlain(apvts, paramBypass, 0.0f);
     };
     switch (presetIndex)
     {
-        case 1: setAll(0, 35.0f, 25.0f, 0.0f, 30.0f, 20000.0f, 90.0f, 100.0f); break; // Warm Glue
-        case 2: setAll(1, 40.0f, 20.0f, 10.0f, 40.0f, 18000.0f, 90.0f, 100.0f); break; // Drum Punch
-        case 3: setAll(3, 35.0f, 20.0f, 30.0f, 35.0f, 12000.0f, 90.0f, 80.0f); break;  // Bass Hard
-        case 4: setAll(2, 30.0f, 10.0f, 15.0f, 25.0f, 20000.0f, 120.0f, 100.0f); break; // Pluck Bright
-        case 5: setAll(3, 70.0f, 50.0f, 65.0f, 60.0f, 12000.0f, 90.0f, 100.0f, false); break; // Gabber Kick
+        case 1:  setAll(0, 35.0f, 25.0f,  0.0f, 30.0f, 20000.0f,  90.0f, 100.0f); break; // Warm Glue
+        case 2:  setAll(1, 40.0f, 20.0f, 10.0f, 40.0f, 18000.0f,  90.0f, 100.0f); break; // Drum Punch
+        case 3:  setAll(3, 35.0f, 20.0f, 30.0f, 35.0f, 12000.0f,  90.0f,  80.0f); break; // Bass Hard
+        case 4:  setAll(2, 30.0f, 10.0f, 15.0f, 25.0f, 20000.0f, 120.0f, 100.0f); break; // Pluck Bright
+        case 5:  setAll(3, 90.0f, 85.0f, 95.0f, 75.0f,  9500.0f,  90.0f, 100.0f, false, false, 20.0f, true, false, 14.0f); break; // Gabber Kick
+        case 6:  setAll(1, 65.0f, 25.0f, 20.0f, 75.0f, 16000.0f,  90.0f,  45.0f, true, false,  0.0f, true,  false); break; // Drum Smash
+        case 7:  setAll(1, 50.0f, 15.0f, 25.0f, 55.0f, 18000.0f, 110.0f, 100.0f, true, false,  0.0f, false, true);  break; // Snare Snap
+        case 8:  setAll(0, 45.0f, 45.0f, 10.0f, 30.0f, 10000.0f, 100.0f, 100.0f, true, true,   0.0f, false, true);  break; // 808 Sub Safe
+        case 9:  setAll(3, 60.0f, 25.0f, 55.0f, 40.0f,  3200.0f,  90.0f, 100.0f, true, false, 55.0f, false, true);  break; // Acid Reso
+        case 10: setAll(2, 35.0f, 20.0f, 10.0f, 35.0f, 20000.0f, 120.0f,  75.0f, true, false,  0.0f, false, true);  break; // Vocal Grit
+        case 11: setAll(3, 55.0f, 30.0f, 50.0f, 50.0f,  4500.0f,  90.0f, 100.0f, false, false, 25.0f, true, true);  break; // Lo-Fi Crush
         case 0: // Default
-        default: setAll(0, 30.0f, 25.0f, 0.0f, 25.0f, 20000.0f, 90.0f, 100.0f); break;
+        default: setAll(0, 30.0f, 25.0f,  0.0f, 25.0f, 20000.0f,  90.0f, 100.0f); break;
     }
 }
 
@@ -487,6 +496,7 @@ void SDBlastAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
     state.setProperty("themeId", savedThemeId.load(std::memory_order_relaxed), nullptr);
+    state.setProperty("presetIndex", savedPresetIndex.load(std::memory_order_relaxed), nullptr);
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
     copyXmlToBinary(*xml, destData);
 }
@@ -501,6 +511,11 @@ void SDBlastAudioProcessor::setStateInformation(const void* data, int sizeInByte
             setSavedThemeId(static_cast<int>(tree.getProperty("themeId")));
         else if (tree.hasProperty("isLightTheme"))
             setSavedThemeId(static_cast<bool>(tree.getProperty("isLightTheme")) ? 0 : 1);
+
+        if (tree.hasProperty("presetIndex"))
+            setSavedPresetIndex(static_cast<int>(tree.getProperty("presetIndex")));
+        else
+            setSavedPresetIndex(-1);
 
         apvts.replaceState(tree);
         stateRestoreCount.fetch_add(1, std::memory_order_relaxed);

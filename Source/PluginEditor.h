@@ -191,6 +191,10 @@ private:
     float lastWarmEff = 15.0f;
     float lastHardEff = 0.0f;
     float lastCompEff = 25.0f;
+    bool lastBypassed = false;
+    int lastLinkMask = -1;
+    juce::String lastGrText;
+    juce::String lastEffText;
 
     // Cached Y2K honeycomb clusters & geometric vector decor (SD-Verb).
     juce::Path sidebarDecorStrokePath;

@@ -70,7 +70,7 @@ struct CompParams
     float releaseMs = 150.0f;
 };
 
-inline CompParams compParams(float compAmount, bool thick) noexcept
+inline CompParams compParams(float compAmount, bool thick, int character = 0) noexcept
 {
     const float a = std::clamp(compAmount, 0.0f, 100.0f) / 100.0f;
     CompParams p;
@@ -88,6 +88,8 @@ inline CompParams compParams(float compAmount, bool thick) noexcept
         p.thresholdDb = -12.0f + t * (-24.0f - (-12.0f));
         p.attackMs = 7.0f + t * (5.0f - 7.0f);
     }
+    if (character == 1) // Punch: slower attack lets drum transients snap through
+        p.attackMs += 6.0f;
     p.releaseMs = 150.0f;
     if (thick)
     {
@@ -137,27 +139,41 @@ public:
 
     void setSampleRate(double sampleRate) noexcept
     {
-        sampleRate_ = std::max(8000.0, sampleRate);
-        updateCoefficients();
+        const double clamped = std::max(8000.0, sampleRate);
+        if (clamped != sampleRate_)
+        {
+            sampleRate_ = clamped;
+            updateCoefficients();
+        }
     }
 
     void setSettings(const BlastSettings& s) noexcept
     {
-        settings_ = s;
-        settings_.character = std::clamp(s.character, 0, 3);
-        settings_.macro = std::clamp(s.macro, 0.0f, 100.0f);
-        settings_.inputDriveDb = std::clamp(s.inputDriveDb, -24.0f, 24.0f);
-        settings_.subBypassHz = std::clamp(s.subBypassHz, 40.0f, 200.0f);
-        settings_.warmDrive = std::clamp(s.warmDrive, 0.0f, 100.0f);
-        settings_.hardDrive = std::clamp(s.hardDrive, 0.0f, 100.0f);
-        settings_.lpfCutoffHz = std::clamp(s.lpfCutoffHz, 20.0f, 20000.0f);
-        settings_.lpfRes = std::clamp(s.lpfRes, 0.0f, 100.0f);
-        settings_.compAmount = std::clamp(s.compAmount, 0.0f, 100.0f);
-        settings_.oversampling = std::clamp(s.oversampling, 1, 4);
-        settings_.safetyCeiling = std::clamp(s.safetyCeiling, 0, 1);
-        settings_.mix = std::clamp(s.mix, 0.0f, 100.0f);
-        settings_.outputDb = std::clamp(s.outputDb, -24.0f, 12.0f);
-        updateCoefficients();
+        BlastSettings next = s;
+        next.character = std::clamp(s.character, 0, 3);
+        next.macro = std::clamp(s.macro, 0.0f, 100.0f);
+        next.inputDriveDb = std::clamp(s.inputDriveDb, -24.0f, 24.0f);
+        next.subBypassHz = std::clamp(s.subBypassHz, 40.0f, 200.0f);
+        next.warmDrive = std::clamp(s.warmDrive, 0.0f, 100.0f);
+        next.hardDrive = std::clamp(s.hardDrive, 0.0f, 100.0f);
+        next.lpfCutoffHz = std::clamp(s.lpfCutoffHz, 20.0f, 20000.0f);
+        next.lpfRes = std::clamp(s.lpfRes, 0.0f, 100.0f);
+        next.compAmount = std::clamp(s.compAmount, 0.0f, 100.0f);
+        next.oversampling = std::clamp(s.oversampling, 1, 4);
+        next.safetyCeiling = std::clamp(s.safetyCeiling, 0, 1);
+        next.mix = std::clamp(s.mix, 0.0f, 100.0f);
+        next.outputDb = std::clamp(s.outputDb, -24.0f, 12.0f);
+
+        const bool coeffDirty = !coeffsValid_
+            || next.subBypassHz != settings_.subBypassHz
+            || next.lpfCutoffHz != settings_.lpfCutoffHz
+            || next.lpfRes != settings_.lpfRes
+            || next.compAmount != settings_.compAmount
+            || next.thick != settings_.thick
+            || next.character != settings_.character;
+        settings_ = next;
+        if (coeffDirty)
+            updateCoefficients();
     }
 
     void reset() noexcept
@@ -210,9 +226,35 @@ public:
         const float ceilingLin = (settings_.safetyCeiling == 1)
             ? std::pow(10.0f, -0.2f / 20.0f) : 10.0f;
 
-        const CompParams cp = compParams(settings_.compAmount, settings_.thick);
+        const CompParams cp = compParams(settings_.compAmount, settings_.thick, settings_.character);
         const float threshLin = std::pow(10.0f, cp.thresholdDb / 20.0f);
         const float compRatio = std::max(1.0f, cp.ratio);
+        const float compInvDiff = 1.0f - 1.0f / compRatio;
+
+        // Precompute waveshaper parameters outside the per-sample loop to avoid
+        // repeated std::tanh(k) calls at oversampled rates.
+        const float warmK = 0.5f + warmW * 4.0f;
+        const float warmTanhK = (warmW > 0.0f) ? std::tanh(warmK) : 1.0f;
+        const float warmInvT = (warmTanhK > 1e-6f) ? (1.0f / warmTanhK) : 1.0f;
+        const float warmAsym = ((settings_.character == 0) ? 0.25f : 0.20f) * warmW;
+
+        const float hardGain = (1.0f + hardW * 2.5f) * ((settings_.character == 3) ? 1.2f : 1.0f);
+        const float hardPos = 1.0f - 0.7f * hardW;
+        const float hardNeg = hardPos * 0.75f;
+
+        auto fastWarm = [&](float x) noexcept -> float
+        {
+            const float u = x + warmAsym * x * std::abs(x);
+            return std::tanh(warmK * u) * warmInvT;
+        };
+        auto fastHard = [&](float x) noexcept -> float
+        {
+            return std::clamp(x * hardGain, -hardNeg, hardPos);
+        };
+
+        float agGainLin = settings_.autoGain ? std::pow(10.0f, autoGainDb_ / 20.0f) : 1.0f;
+        const float agMaxStep = 12.0f * 16.0f / static_cast<float>(sampleRate_);
+        const float agSmooth16 = 1.0f - std::pow(autoGainSmoothCoeff_, 16.0f);
 
         float maxGrThisBlock = 0.0f;
         float peakThisBlock = 0.0f;
@@ -270,10 +312,10 @@ public:
             float crushedR = highR;
             if (driveSum > 0.0f)
             {
-                const float wL = (warmW > 0.0f) ? warmShape(highL * preDrive, warmW) : highL;
-                const float wR = (warmW > 0.0f) ? warmShape(highR * preDrive, warmW) : highR;
-                const float hL = (hardW > 0.0f) ? hardShape(highL * preDrive, hardW) : highL;
-                const float hR = (hardW > 0.0f) ? hardShape(highR * preDrive, hardW) : highR;
+                const float wL = (warmW > 0.0f) ? fastWarm(highL * preDrive) : highL;
+                const float wR = (warmW > 0.0f) ? fastWarm(highR * preDrive) : highR;
+                const float hL = (hardW > 0.0f) ? fastHard(highL * preDrive) : highL;
+                const float hR = (hardW > 0.0f) ? fastHard(highR * preDrive) : highR;
                 if (driveSum <= 1.0f)
                 {
                     const float cleanW = 1.0f - driveSum;
@@ -302,8 +344,8 @@ public:
             // low band is untouched, as before.
             if (settings_.subProtect && warmW > 0.0f)
             {
-                lowL = 0.5f * lowL + 0.5f * warmShape(lowL * preDrive, warmW);
-                lowR = 0.5f * lowR + 0.5f * warmShape(lowR * preDrive, warmW);
+                lowL = 0.5f * lowL + 0.5f * fastWarm(lowL * preDrive);
+                lowR = 0.5f * lowR + 0.5f * fastWarm(lowR * preDrive);
             }
 
             // Resonant low-pass on the crushed high band.
@@ -321,12 +363,18 @@ public:
             if (compEnv_ > threshLin && compEnv_ > 0.0f && compRatio > 1.0f)
             {
                 const float overDb = 20.0f * std::log10(compEnv_ / threshLin);
-                compTarget = std::pow(10.0f, -overDb * (1.0f - 1.0f / compRatio) / 20.0f);
+                compTarget = std::pow(10.0f, -overDb * compInvDiff / 20.0f);
             }
             const float compCoeff = (compTarget < compGain_) ? compAttackCoeff_ : compReleaseCoeff_;
             compGain_ += (compTarget - compGain_) * (1.0f - compCoeff);
             crushedL *= compGain_;
             crushedR *= compGain_;
+            if (settings_.thick)
+            {
+                // Low-cost polynomial density/warmth boost for Thick mode.
+                crushedL = (crushedL * 1.18f) / (1.0f + 0.18f * std::abs(crushedL));
+                crushedR = (crushedR * 1.18f) / (1.0f + 0.18f * std::abs(crushedR));
+            }
             const float grDb = -20.0f * std::log10(std::max(compGain_, 1e-6f));
             if (grDb > maxGrThisBlock)
                 maxGrThisBlock = grDb;
@@ -347,21 +395,23 @@ public:
             wetR = std::clamp(wetR, -ceilingLin, ceilingLin);
 
             // Auto-Gain output RMS: post-limiter wet signal, pre-mix.
+            // Update gain curve every 16 samples (400 ms RMS window makes 16-sample
+            // control rate indistinguishable while reducing log10/pow CPU by 16x).
             updateRms(outSq_, 0.5f * (wetL * wetL + wetR * wetR));
             if (settings_.autoGain)
             {
-                float targetDb = 0.0f;
-                if (inSq_ > 1e-12f && outSq_ > 1e-12f)
-                    targetDb = std::clamp(10.0f * std::log10(inSq_ / outSq_), -12.0f, 12.0f);
-                // 100 ms smoothing toward the target.
-                autoGainDb_ += (targetDb - autoGainDb_) * (1.0f - autoGainSmoothCoeff_);
-                // Slew limit: 12 dB/s.
-                const float maxStep = 12.0f / static_cast<float>(sampleRate_);
-                autoGainDb_ = std::clamp(autoGainDb_, lastAutoGainDb_ - maxStep, lastAutoGainDb_ + maxStep);
-                lastAutoGainDb_ = autoGainDb_;
-                const float ag = std::pow(10.0f, autoGainDb_ / 20.0f);
-                wetL *= ag;
-                wetR *= ag;
+                if ((n & 15) == 0)
+                {
+                    float targetDb = 0.0f;
+                    if (inSq_ > 1e-12f && outSq_ > 1e-12f)
+                        targetDb = std::clamp(10.0f * std::log10(inSq_ / outSq_), -12.0f, 12.0f);
+                    autoGainDb_ += (targetDb - autoGainDb_) * agSmooth16;
+                    autoGainDb_ = std::clamp(autoGainDb_, lastAutoGainDb_ - agMaxStep, lastAutoGainDb_ + agMaxStep);
+                    lastAutoGainDb_ = autoGainDb_;
+                    agGainLin = std::pow(10.0f, autoGainDb_ / 20.0f);
+                }
+                wetL *= agGainLin;
+                wetR *= agGainLin;
             }
             else
             {
@@ -527,19 +577,21 @@ private:
                 charFilter_[i].setHighShelf(charFreq, charGainDb, sr);
         }
 
-        const CompParams cp = compParams(settings_.compAmount, settings_.thick);
+        const CompParams cp = compParams(settings_.compAmount, settings_.thick, settings_.character);
         compAttackCoeff_ = onePoleCoeff(cp.attackMs * 0.001, sr);
         compReleaseCoeff_ = onePoleCoeff(cp.releaseMs * 0.001, sr);
         limiterAttackCoeff_ = onePoleCoeff(0.00005, sr); // 0.05 ms
         limiterReleaseCoeff_ = onePoleCoeff(0.100, sr);  // 100 ms
         rmsCoeff_ = onePoleCoeff(0.400, sr);             // 400 ms window
         autoGainSmoothCoeff_ = onePoleCoeff(0.100, sr);  // 100 ms smoothing
+        coeffsValid_ = true;
     }
 
     BlastSettings settings_;
     double sampleRate_ = 44100.0;
     double maxSampleRate_ = 44100.0;
     int maxBlockSize_ = 512;
+    bool coeffsValid_ = false;
 
     std::array<Biquad, 4> subLp_;  // [L1, L2, R1, R2] cascaded pairs
     std::array<Biquad, 4> subHp_;  // matching high-pass pairs

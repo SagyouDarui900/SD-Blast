@@ -52,6 +52,8 @@ public:
     // (default LightOrange, like SD-Verb; a restored state overrides it)
     int getSavedThemeId() const noexcept { return savedThemeId.load(std::memory_order_relaxed); }
     void setSavedThemeId(int themeId) noexcept { savedThemeId.store(juce::jlimit(0, 3, themeId), std::memory_order_relaxed); }
+    int getSavedPresetIndex() const noexcept { return savedPresetIndex.load(std::memory_order_relaxed); }
+    void setSavedPresetIndex(int idx) noexcept { savedPresetIndex.store(juce::jlimit(-1, getNumPresets() - 1, idx), std::memory_order_relaxed); }
 
     // Macro link (spec 5.2). At load the link is OFF for all three, so
     // the preset values (e.g. Default Comp 25%) are the effective
@@ -69,10 +71,9 @@ public:
     bool isCompLinked() const noexcept { return linkComp.load(std::memory_order_relaxed); }
     uint64_t getStateRestoreCount() const noexcept { return stateRestoreCount.load(std::memory_order_relaxed); }
 
-    // Presets (spec section 7). Index: 0 Default, 1 Warm Glue,
-    // 2 Drum Punch, 3 Bass Hard, 4 Pluck Bright.
+    // Presets (0..5 original + 6..11 extended).
     static void applyPreset(juce::AudioProcessorValueTreeState& apvts, int presetIndex);
-    static int getNumPresets() noexcept { return 6; }
+    static int getNumPresets() noexcept { return 12; }
     static juce::String getPresetName(int presetIndex);
 
     // Parameter IDs (spec 5.3, 17 items, plus bypass like SD-Maxi)
@@ -118,6 +119,7 @@ private:
     std::atomic<float> effectiveComp { 25.0f };
 
     std::atomic<int> savedThemeId { 0 };
+    std::atomic<int> savedPresetIndex { 0 };
     std::atomic<uint64_t> stateRestoreCount { 0 };
     std::atomic<float> inPeakDb { -100.0f };
     std::atomic<float> outPeakDb { -100.0f };

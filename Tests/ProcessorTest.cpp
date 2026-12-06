@@ -410,27 +410,37 @@ void testPresetApply()
     checkNear(getPlain(proc, "warm_drive"), 25.0f, 0.1f, "Default warm");
     checkNear(getPlain(proc, "mix"), 100.0f, 0.5f, "Default mix");
 
-    // Gabber Kick is the 6th preset (index 5); the first five keep
-    // their indices and names.
-    CHECK(SDBlastAudioProcessor::getNumPresets() == 6);
+    CHECK(SDBlastAudioProcessor::getNumPresets() == 12);
     CHECK(SDBlastAudioProcessor::getPresetName(0) == "Default");
     CHECK(SDBlastAudioProcessor::getPresetName(1) == "Warm Glue");
     CHECK(SDBlastAudioProcessor::getPresetName(2) == "Drum Punch");
     CHECK(SDBlastAudioProcessor::getPresetName(3) == "Bass Hard");
     CHECK(SDBlastAudioProcessor::getPresetName(4) == "Pluck Bright");
     CHECK(SDBlastAudioProcessor::getPresetName(5) == "Gabber Kick");
+    CHECK(SDBlastAudioProcessor::getPresetName(6) == "Drum Smash");
+    CHECK(SDBlastAudioProcessor::getPresetName(9) == "Acid Reso");
+    CHECK(SDBlastAudioProcessor::getPresetName(11) == "Lo-Fi Crush");
     SDBlastAudioProcessor::applyPreset(proc.getAPVTS(), 5); // Gabber Kick
     proc.notePresetApplied();
     checkNear(getPlain(proc, "character"), 3.0f, 0.01f, "Gabber Kick character");
-    checkNear(getPlain(proc, "macro"), 70.0f, 0.1f, "Gabber Kick macro");
-    checkNear(getPlain(proc, "warm_drive"), 50.0f, 0.1f, "Gabber Kick warm");
-    checkNear(getPlain(proc, "hard_drive"), 65.0f, 0.1f, "Gabber Kick hard");
-    checkNear(getPlain(proc, "comp_amount"), 60.0f, 0.1f, "Gabber Kick comp");
-    checkNear(getPlain(proc, "lpf_cutoff"), 12000.0f, 50.0f, "Gabber Kick LPF");
+    checkNear(getPlain(proc, "macro"), 90.0f, 0.1f, "Gabber Kick macro");
+    checkNear(getPlain(proc, "warm_drive"), 85.0f, 0.1f, "Gabber Kick warm");
+    checkNear(getPlain(proc, "hard_drive"), 95.0f, 0.1f, "Gabber Kick hard");
+    checkNear(getPlain(proc, "comp_amount"), 75.0f, 0.1f, "Gabber Kick comp");
+    checkNear(getPlain(proc, "lpf_cutoff"), 9500.0f, 50.0f, "Gabber Kick LPF");
+    checkNear(getPlain(proc, "lpf_res"), 20.0f, 0.5f, "Gabber Kick LPF Res");
+    checkNear(getPlain(proc, "input_drive"), 14.0f, 0.1f, "Gabber Kick input drive");
+    checkNear(getPlain(proc, "thick"), 1.0f, 0.01f, "Gabber Kick thick on");
+    checkNear(getPlain(proc, "auto_gain"), 0.0f, 0.01f, "Gabber Kick auto-gain off");
     checkNear(getPlain(proc, "sub_protect"), 0.0f, 0.01f, "Gabber Kick sub protect off");
     checkNear(getPlain(proc, "mix"), 100.0f, 0.5f, "Gabber Kick mix");
 
-    std::cout << "  [OK] preset application (Bass Hard / Pluck Bright / Default / Gabber Kick)\n";
+    SDBlastAudioProcessor::applyPreset(proc.getAPVTS(), 9); // Acid Reso
+    proc.notePresetApplied();
+    checkNear(getPlain(proc, "lpf_cutoff"), 3200.0f, 50.0f, "Acid Reso LPF");
+    checkNear(getPlain(proc, "lpf_res"), 55.0f, 0.5f, "Acid Reso LPF Res");
+
+    std::cout << "  [OK] preset application (12 presets incl. Gabber Kick / Acid Reso)\n";
 }
 
 void testBypass()
@@ -461,6 +471,7 @@ void testStateSaveRestore()
     setParam(proc, "oversampling", 2.0f); // 4x
     setParam(proc, "sub_bypass", 120.0f);
     proc.setSavedThemeId(3); // DarkCyan
+    proc.setSavedPresetIndex(9); // Acid Reso
 
     juce::MemoryBlock state;
     proc.getStateInformation(state);
@@ -478,6 +489,7 @@ void testStateSaveRestore()
     checkNear(getPlain(proc2, "oversampling"), 2.0f, 0.01f, "oversampling restore");
     checkNear(getPlain(proc2, "sub_bypass"), 120.0f, 0.5f, "sub bypass restore");
     CHECK(proc2.getSavedThemeId() == 3);
+    CHECK(proc2.getSavedPresetIndex() == 9);
 
     SDBlastAudioProcessor proc3;
     CHECK(proc3.getSavedThemeId() == 0); // default LightOrange (SD-Verb)
@@ -531,8 +543,8 @@ void testEditorLayoutAndRestore()
     auto editor = std::unique_ptr<juce::AudioProcessorEditor>(proc2.createEditor());
     CHECK(editor != nullptr);
 
-    // SD-Verb-style editor: 720x560 base, fixed aspect, up to 1440x1120.
-    const int sizes[2][2] = { { 720, 560 }, { 1440, 1120 } };
+    // SD-Verb-style editor: 720x500 base, fixed aspect, up to 1440x1000.
+    const int sizes[2][2] = { { 720, 500 }, { 1440, 1000 } };
     for (int s = 0; s < 2; ++s)
     {
         const int w = sizes[s][0];

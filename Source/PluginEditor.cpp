@@ -12,8 +12,8 @@
 namespace
 {
 constexpr int kBaseWidth  = 720;
-constexpr int kBaseHeight = 560;
-constexpr int kVisHeight  = 172;
+constexpr int kBaseHeight = 500;
+constexpr int kVisHeight  = 158;
 
 void addHexagonToPath(juce::Path& path, float cx, float cy, float radius)
 {
@@ -59,7 +59,8 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
     for (int i = 0; i < SDBlastAudioProcessor::getNumPresets(); ++i)
         comboPreset.addItem(SDBlastAudioProcessor::getPresetName(i), i + 1);
     comboPreset.setTextWhenNothingSelected("Custom");
-    comboPreset.setSelectedId(1, juce::dontSendNotification);
+    const int savedPreset = audioProcessor.getSavedPresetIndex();
+    comboPreset.setSelectedId(savedPreset >= 0 ? (savedPreset + 1) : 0, juce::dontSendNotification);
     comboPreset.onChange = [this]()
     {
         const int idx = comboPreset.getSelectedId() - 1;
@@ -67,6 +68,7 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
         {
             SDBlastAudioProcessor::applyPreset(audioProcessor.getAPVTS(), idx);
             audioProcessor.notePresetApplied();
+            audioProcessor.setSavedPresetIndex(idx);
             auto& apvts = audioProcessor.getAPVTS();
             lastMacroSeen = apvts.getParameter(SDBlastAudioProcessor::paramMacro)->convertFrom0to1(
                 apvts.getParameter(SDBlastAudioProcessor::paramMacro)->getValue());
@@ -83,6 +85,7 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
         stateB = audioProcessor.getAPVTS().copyState();
         audioProcessor.getAPVTS().replaceState(stateA);
         audioProcessor.notePresetApplied();
+        audioProcessor.setSavedPresetIndex(-1);
         comboPreset.setSelectedId(0, juce::dontSendNotification);
         auto& apvts = audioProcessor.getAPVTS();
         lastMacroSeen = apvts.getParameter(SDBlastAudioProcessor::paramMacro)->convertFrom0to1(
@@ -96,6 +99,7 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
         stateA = audioProcessor.getAPVTS().copyState();
         audioProcessor.getAPVTS().replaceState(stateB);
         audioProcessor.notePresetApplied();
+        audioProcessor.setSavedPresetIndex(-1);
         comboPreset.setSelectedId(0, juce::dontSendNotification);
         auto& apvts = audioProcessor.getAPVTS();
         lastMacroSeen = apvts.getParameter(SDBlastAudioProcessor::paramMacro)->convertFrom0to1(
@@ -178,21 +182,25 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
     {
         audioProcessor.noteMacroEdit();
         syncLinkedKnobsToMacro();
+        audioProcessor.setSavedPresetIndex(-1);
         comboPreset.setSelectedId(0, juce::dontSendNotification);
     };
     knobWarm.slider.onEditStart = [this]()
     {
         audioProcessor.noteManualEdit(SDBlastAudioProcessor::paramWarmDrive);
+        audioProcessor.setSavedPresetIndex(-1);
         comboPreset.setSelectedId(0, juce::dontSendNotification);
     };
     knobHard.slider.onEditStart = [this]()
     {
         audioProcessor.noteManualEdit(SDBlastAudioProcessor::paramHardDrive);
+        audioProcessor.setSavedPresetIndex(-1);
         comboPreset.setSelectedId(0, juce::dontSendNotification);
     };
     knobComp.slider.onEditStart = [this]()
     {
         audioProcessor.noteManualEdit(SDBlastAudioProcessor::paramCompAmount);
+        audioProcessor.setSavedPresetIndex(-1);
         comboPreset.setSelectedId(0, juce::dontSendNotification);
     };
 
@@ -243,8 +251,8 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
     if (auto* boundsConstrainer = getConstrainer())
     {
         boundsConstrainer->setFixedAspectRatio(static_cast<double>(kBaseWidth) / static_cast<double>(kBaseHeight));
-        boundsConstrainer->setMinimumSize(540, 420);
-        boundsConstrainer->setMaximumSize(1440, 1120);
+        boundsConstrainer->setMinimumSize(540, 375);
+        boundsConstrainer->setMaximumSize(1440, 1000);
     }
     setSize(kBaseWidth, kBaseHeight);
     startTimerHz(30);
@@ -308,6 +316,7 @@ void SDBlastAudioProcessorEditor::randomizeCrush()
     audioProcessor.noteManualEdit(SDBlastAudioProcessor::paramWarmDrive);
     audioProcessor.noteManualEdit(SDBlastAudioProcessor::paramHardDrive);
     audioProcessor.noteManualEdit(SDBlastAudioProcessor::paramCompAmount);
+    audioProcessor.setSavedPresetIndex(-1);
     comboPreset.setSelectedId(0, juce::dontSendNotification);
     setRandom(SDBlastAudioProcessor::paramWarmDrive, 0.0f, 60.0f);
     setRandom(SDBlastAudioProcessor::paramHardDrive, 0.0f, 60.0f);
@@ -580,6 +589,26 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
         g.drawFittedText(colTitles[i], bandRect.reduced(6.0f * scaleX, 0.0f).toNearestInt(),
                          juce::Justification::centredLeft, 1, 0.80f);
     }
+
+    // 5. Status Readout Cards (Dynamics GR/OUT & Sub/Tone AG/LINK)
+    auto drawReadoutCard = [&](const juce::Rectangle<int>& b, const char* caption)
+    {
+        if (b.isEmpty())
+            return;
+        const auto card = b.toFloat().reduced(4.0f * scaleX, 12.0f * scaleY);
+        g.setColour(pal.subDecor.withAlpha(0.18f));
+        g.fillRoundedRectangle(card, 4.0f * scale);
+        g.setColour(pal.subDecor);
+        g.drawRoundedRectangle(card, 4.0f * scale, 1.0f);
+        g.setColour(pal.mainAccent);
+        g.fillRect(card.getX(), card.getY(), card.getWidth(), 3.0f * scaleY);
+
+        g.setColour(pal.textDisabled);
+        g.setFont(lookAndFeel.getHeavyFontOptions(8.5f * scaleY));
+        g.drawText(caption, card.reduced(6.0f * scaleX, 5.0f * scaleY), juce::Justification::topLeft, false);
+    };
+    drawReadoutCard(lblGr.getBounds(), "LEVELS");
+    drawReadoutCard(lblEffective.getBounds(), "GAIN / MACRO");
 }
 
 void SDBlastAudioProcessorEditor::resized()
@@ -599,20 +628,19 @@ void SDBlastAudioProcessorEditor::resized()
     visualizer.setBounds(sidebarW, 0, getWidth() - sidebarW, visH);
 
     // Top strip over the visualizer: preset / A / B / RND / BYPASS.
-    // The visualizer's "WAVEFORM" badge occupies the left ~130 px.
     {
         const int stripH = juce::roundToInt(18.0f * scaleY);
         const int stripY = juce::roundToInt(5.0f * scaleY);
-        int rx = getWidth() - juce::roundToInt(6.0f * scaleX);
-        const int bypassW = juce::roundToInt(64.0f * scaleX);
-        const int rndW    = juce::roundToInt(52.0f * scaleX);
+        int rx = getWidth() - juce::roundToInt(8.0f * scaleX);
+        const int bypassW = juce::roundToInt(62.0f * scaleX);
+        const int rndW    = juce::roundToInt(50.0f * scaleX);
         const int abW     = juce::roundToInt(28.0f * scaleX);
         const int gap     = juce::roundToInt(4.0f * scaleX);
         rx -= bypassW; btnBypass.setBounds(rx, stripY, bypassW, stripH); rx -= gap;
         rx -= rndW;    btnRandomize.setBounds(rx, stripY, rndW, stripH); rx -= gap;
         rx -= abW;     btnB.setBounds(rx, stripY, abW, stripH); rx -= gap;
         rx -= abW;     btnA.setBounds(rx, stripY, abW, stripH); rx -= gap;
-        const int presetX = sidebarW + juce::roundToInt(140.0f * scaleX);
+        const int presetX = sidebarW + juce::roundToInt(138.0f * scaleX);
         const int presetW = juce::jmax(110, rx - presetX);
         comboPreset.setBounds(presetX, stripY, presetW, stripH);
     }
@@ -620,37 +648,43 @@ void SDBlastAudioProcessorEditor::resized()
     // Sidebar Theme buttons at bottom
     const int btnW = juce::roundToInt(64.0f * scaleX);
     const int btnH = juce::roundToInt(24.0f * scaleY);
-    const int btnY = getHeight() - btnH - juce::roundToInt(15.0f * scaleY);
+    const int btnY = getHeight() - btnH - juce::roundToInt(12.0f * scaleY);
     btnThemeToggle.setBounds(juce::roundToInt(12.0f * scaleX), btnY, btnW, btnH);
     btnColorTheme.setBounds(sidebarW - btnW - juce::roundToInt(12.0f * scaleX), btnY, btnW, btnH);
 
-    // Option row: Character / OS / Ceil / SUB / MONO / THICK / AG
-    const int optY = visH + juce::roundToInt(6.0f * scaleY);
-    const int optH = juce::roundToInt(24.0f * scaleY);
-    const int ctrlX = sidebarW;
-    const int ctrlW = getWidth() - sidebarW;
+    // Option row: Character / OS / Ceil / SUB / MONO / THICK / AG (with side margins).
+    const int optY   = visH + juce::roundToInt(6.0f * scaleY);
+    const int optH   = juce::roundToInt(24.0f * scaleY);
+    const int optPad = juce::roundToInt(6.0f * scaleX);
+    const int optX   = sidebarW + optPad;
+    const int optRowW = getWidth() - sidebarW - 2 * optPad;
     const int optGap = juce::roundToInt(4.0f * scaleX);
-    const int optW = (ctrlW - 6 * optGap) / 7;
-    comboCharacter.setBounds(ctrlX, optY, optW, optH);
-    comboOversampling.setBounds(ctrlX + (optW + optGap), optY, optW, optH);
-    comboSafety.setBounds(ctrlX + 2 * (optW + optGap), optY, optW, optH);
-    btnSubProtect.setBounds(ctrlX + 3 * (optW + optGap), optY, optW, optH);
-    btnLowMono.setBounds(ctrlX + 4 * (optW + optGap), optY, optW, optH);
-    btnThick.setBounds(ctrlX + 5 * (optW + optGap), optY, optW, optH);
-    btnAutoGain.setBounds(ctrlX + 6 * (optW + optGap), optY, optW, optH);
+    const int optW   = (optRowW - 6 * optGap) / 7;
+    comboCharacter.setBounds(optX, optY, optW, optH);
+    comboOversampling.setBounds(optX + (optW + optGap), optY, optW, optH);
+    comboSafety.setBounds(optX + 2 * (optW + optGap), optY, optW, optH);
+    btnSubProtect.setBounds(optX + 3 * (optW + optGap), optY, optW, optH);
+    btnLowMono.setBounds(optX + 4 * (optW + optGap), optY, optW, optH);
+    btnThick.setBounds(optX + 5 * (optW + optGap), optY, optW, optH);
+    btnAutoGain.setBounds(optX + 6 * (optW + optGap), optY, optW, optH);
 
     // Three sections below the option row.
-    const int bandY = optY + optH + juce::roundToInt(6.0f * scaleY);
+    const int ctrlX   = sidebarW;
+    const int ctrlW   = getWidth() - sidebarW;
+    const int bandY   = optY + optH + juce::roundToInt(6.0f * scaleY);
     const int knobTop = bandY + juce::roundToInt(18.0f * scaleY) + juce::roundToInt(4.0f * scaleY);
-    const int knobH = getHeight() - knobTop - juce::roundToInt(8.0f * scaleY);
-    const int colW = ctrlW / 3;
+    const int knobH   = getHeight() - knobTop - juce::roundToInt(8.0f * scaleY);
+    const int colW    = ctrlW / 3;
 
-    auto placeKnob = [this, scaleY](LabeledKnob& k, juce::Rectangle<int> cell)
+    auto placeKnob = [this, scaleX, scaleY](LabeledKnob& k, juce::Rectangle<int> cell)
     {
-        const int lblH = juce::roundToInt(14.0f * scaleY);
-        k.label.setFont(lookAndFeel.getNumericFontOptions(juce::jmax(10.0f, 11.5f * scaleY)));
+        const int lblH = juce::roundToInt(13.0f * scaleY);
+        const int tbH  = juce::jmax(13, juce::roundToInt(14.0f * scaleY));
+        const int tbW  = juce::jmax(60, juce::roundToInt(74.0f * scaleX));
+        k.label.setFont(lookAndFeel.getNumericFontOptions(juce::jmax(10.0f, 11.0f * scaleY)));
         k.label.setBounds(cell.removeFromTop(lblH));
-        k.slider.setBounds(cell.reduced(0, juce::roundToInt(1.0f * scaleY)));
+        k.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, tbW, tbH);
+        k.slider.setBounds(cell);
     };
 
     auto placeLabel = [](juce::Label& lbl, juce::Rectangle<int> cell)
@@ -658,17 +692,18 @@ void SDBlastAudioProcessorEditor::resized()
         lbl.setBounds(cell);
     };
 
-    const int rowH = knobH / 2;
-    const int halfW = colW / 2;
+    const int rowGap = juce::roundToInt(4.0f * scaleY);
+    const int rowH   = (knobH - rowGap) / 2;
 
     // Column 1: 1. CRUSH (2x2 knobs)
     {
         auto col = juce::Rectangle<int>(ctrlX, knobTop, colW, knobH).reduced(juce::roundToInt(4.0f * scaleX), 0);
         auto row1 = col.removeFromTop(rowH);
-        placeKnob(knobWarm,      row1.removeFromLeft(halfW));
+        placeKnob(knobWarm,      row1.removeFromLeft(row1.getWidth() / 2));
         placeKnob(knobHard,      row1);
+        col.removeFromTop(rowGap);
         auto row2 = col;
-        placeKnob(knobLpfCutoff, row2.removeFromLeft(halfW));
+        placeKnob(knobLpfCutoff, row2.removeFromLeft(row2.getWidth() / 2));
         placeKnob(knobLpfRes,    row2);
     }
 
@@ -676,21 +711,23 @@ void SDBlastAudioProcessorEditor::resized()
     {
         auto col = juce::Rectangle<int>(ctrlX + colW, knobTop, colW, knobH).reduced(juce::roundToInt(4.0f * scaleX), 0);
         auto row1 = col.removeFromTop(rowH);
-        placeKnob(knobComp,   row1.removeFromLeft(halfW));
+        placeKnob(knobComp,   row1.removeFromLeft(row1.getWidth() / 2));
         placeKnob(knobMix,    row1);
+        col.removeFromTop(rowGap);
         auto row2 = col;
-        placeKnob(knobOutput, row2.removeFromLeft(halfW));
+        placeKnob(knobOutput, row2.removeFromLeft(row2.getWidth() / 2));
         placeLabel(lblGr,     row2);
     }
 
-    // Column 3: 3. SUB & TONE (Sub Bypass / Input Drive / Macro + effective readout)
+    // Column 3: 3. SUB & TONE (Sub Bypass / Input Drive / Macro + AG/Link readout)
     {
         auto col = juce::Rectangle<int>(ctrlX + colW * 2, knobTop, colW, knobH).reduced(juce::roundToInt(4.0f * scaleX), 0);
         auto row1 = col.removeFromTop(rowH);
-        placeKnob(knobSubBypass, row1.removeFromLeft(halfW));
+        placeKnob(knobSubBypass, row1.removeFromLeft(row1.getWidth() / 2));
         placeKnob(knobInput,     row1);
+        col.removeFromTop(rowGap);
         auto row2 = col;
-        placeKnob(knobMacro,     row2.removeFromLeft(halfW));
+        placeKnob(knobMacro,     row2.removeFromLeft(row2.getWidth() / 2));
         placeLabel(lblEffective, row2);
     }
 }
@@ -744,7 +781,8 @@ void SDBlastAudioProcessorEditor::timerCallback()
         lastStateRestoreSeen = restoreNow;
         lastMacroSeen = macroNow;
         lastCharacterSeen = charNow;
-        comboPreset.setSelectedId(0, juce::dontSendNotification);
+        const int pIdx = audioProcessor.getSavedPresetIndex();
+        comboPreset.setSelectedId(pIdx >= 0 ? (pIdx + 1) : 0, juce::dontSendNotification);
         applyTheme();
     }
     else if (macroNow != lastMacroSeen || charNow != lastCharacterSeen)
@@ -752,6 +790,7 @@ void SDBlastAudioProcessorEditor::timerCallback()
         lastMacroSeen = macroNow;
         lastCharacterSeen = charNow;
         audioProcessor.noteMacroEdit();
+        audioProcessor.setSavedPresetIndex(-1);
         comboPreset.setSelectedId(0, juce::dontSendNotification);
     }
 
@@ -759,6 +798,32 @@ void SDBlastAudioProcessorEditor::timerCallback()
     // so dragging an individual knob afterwards starts smoothly from the
     // current effective value without jumping.
     syncLinkedKnobsToMacro();
+
+    // Update bypass dimming and Macro link indicators only when state changes.
+    const bool bypassedNow = apvts.getRawParameterValue(SDBlastAudioProcessor::paramBypass)->load(std::memory_order_relaxed) > 0.5f;
+    if (bypassedNow != lastBypassed)
+    {
+        lastBypassed = bypassedNow;
+        const float dim = bypassedNow ? 0.50f : 1.0f;
+        for (auto* k : { &knobWarm, &knobHard, &knobLpfCutoff, &knobLpfRes,
+                         &knobComp, &knobMix, &knobOutput,
+                         &knobSubBypass, &knobInput, &knobMacro })
+        {
+            k->slider.setAlpha(dim);
+            k->label.setAlpha(dim);
+        }
+    }
+
+    const int linkMask = (audioProcessor.isWarmLinked() ? 1 : 0)
+                       | (audioProcessor.isHardLinked() ? 2 : 0)
+                       | (audioProcessor.isCompLinked() ? 4 : 0);
+    if (linkMask != lastLinkMask)
+    {
+        lastLinkMask = linkMask;
+        knobWarm.label.setText((linkMask & 1) ? "WARM [M]" : "WARM", juce::dontSendNotification);
+        knobHard.label.setText((linkMask & 2) ? "HARD [M]" : "HARD", juce::dontSendNotification);
+        knobComp.label.setText((linkMask & 4) ? "COMP [M]" : "COMP", juce::dontSendNotification);
+    }
 
     // Sidebar readout cache.
     const int charIdx = static_cast<int>(std::round(charNow));
@@ -776,21 +841,35 @@ void SDBlastAudioProcessorEditor::timerCallback()
         repaint();
     }
 
+    const float outDb = audioProcessor.getOutPeakDb();
     std::ostringstream ss;
-    ss << "GR -" << std::fixed << std::setprecision(1)
-       << audioProcessor.getGainReductionDb() << " dB   OUT "
-       << std::fixed << std::setprecision(1) << audioProcessor.getOutPeakDb() << " dB";
-    lblGr.setText(juce::String(ss.str()), juce::dontSendNotification);
+    ss << "GR -" << std::fixed << std::setprecision(1) << audioProcessor.getGainReductionDb() << " dB\nOUT ";
+    if (outDb <= -99.0f)
+        ss << "-inf dB";
+    else
+        ss << std::fixed << std::setprecision(1) << outDb << " dB";
+    const juce::String grText(ss.str());
+    if (grText != lastGrText)
+    {
+        lastGrText = grText;
+        lblGr.setText(grText, juce::dontSendNotification);
+    }
 
     const float agDb = audioProcessor.getAutoGainDb();
     juce::String linkTag;
-    if (audioProcessor.isWarmLinked()) linkTag << "W";
-    if (audioProcessor.isHardLinked()) linkTag << "H";
-    if (audioProcessor.isCompLinked()) linkTag << "C";
-    if (linkTag.isEmpty()) linkTag = "-";
+    if (linkMask & 1) linkTag << "W ";
+    if (linkMask & 2) linkTag << "H ";
+    if (linkMask & 4) linkTag << "C";
+    linkTag = linkTag.trimEnd();
+    if (linkTag.isEmpty()) linkTag = "MANUAL";
 
     std::ostringstream eff;
     eff << "AG " << (agDb >= 0.0f ? "+" : "") << std::fixed << std::setprecision(1) << agDb
-        << " dB  L:" << linkTag.toStdString();
-    lblEffective.setText(juce::String(eff.str()), juce::dontSendNotification);
+        << " dB\n" << (linkMask != 0 ? "LINK: " : "") << linkTag.toStdString();
+    const juce::String effText(eff.str());
+    if (effText != lastEffText)
+    {
+        lastEffText = effText;
+        lblEffective.setText(effText, juce::dontSendNotification);
+    }
 }
