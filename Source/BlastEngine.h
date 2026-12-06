@@ -118,6 +118,7 @@ struct BlastSettings
     int   safetyCeiling = 1;    // 0 = Off, 1 = -0.2 dB
     float mix = 100.0f;         // 0 .. 100 %
     float outputDb = 0.0f;      // -24 .. +12 dB
+    bool  macroPreDrive = true; // true when Macro drives crush pre-gain
 };
 
 class BlastEngine
@@ -166,6 +167,7 @@ public:
         for (auto& b : monoLp_) b.reset();
         for (auto& b : monoHp_) b.reset();
         for (auto& b : lpf_) b.reset();
+        for (auto& b : charFilter_) b.reset();
         compEnv_ = 0.0f;
         compGain_ = 1.0f;
         limiterGain_ = 1.0f;
@@ -202,7 +204,7 @@ public:
         // +3.9 dB residual). It is applied inside the crush paths (not
         // to the clean signal), so Macro 0% stays clean and Mix 0%
         // still returns the input unchanged.
-        const float macroFrac = settings_.macro * 0.01f;
+        const float macroFrac = settings_.macroPreDrive ? (settings_.macro * 0.01f) : 0.0f;
         const float preDriveDb = 12.0f * macroFrac * macroFrac * macroFrac;
         const float preDrive = std::pow(10.0f, preDriveDb / 20.0f);
         const float ceilingLin = (settings_.safetyCeiling == 1)
@@ -262,16 +264,34 @@ public:
 
             // Warm / Hard in parallel on the high band, driven harder
             // by the Macro-linked pre-drive (see above).
+            // For warmW + hardW <= 1.0, blend smoothly with the dry high band
+            // so 0% -> 1% has no sudden jump and adding Hard doesn't dilute Warm.
             float crushedL = highL;
             float crushedR = highR;
             if (driveSum > 0.0f)
             {
-                const float wL = warmShape(highL * preDrive, warmW);
-                const float wR = warmShape(highR * preDrive, warmW);
-                const float hL = hardShape(highL * preDrive, hardW);
-                const float hR = hardShape(highR * preDrive, hardW);
-                crushedL = (warmW * wL + hardW * hL) / driveSum;
-                crushedR = (warmW * wR + hardW * hR) / driveSum;
+                const float wL = (warmW > 0.0f) ? warmShape(highL * preDrive, warmW) : highL;
+                const float wR = (warmW > 0.0f) ? warmShape(highR * preDrive, warmW) : highR;
+                const float hL = (hardW > 0.0f) ? hardShape(highL * preDrive, hardW) : highL;
+                const float hR = (hardW > 0.0f) ? hardShape(highR * preDrive, hardW) : highR;
+                if (driveSum <= 1.0f)
+                {
+                    const float cleanW = 1.0f - driveSum;
+                    crushedL = cleanW * highL + warmW * wL + hardW * hL;
+                    crushedR = cleanW * highR + warmW * wR + hardW * hR;
+                }
+                else
+                {
+                    crushedL = (warmW * wL + hardW * hL) / driveSum;
+                    crushedR = (warmW * wR + hardW * hR) / driveSum;
+                }
+            }
+
+            // Character tone shaping (Punch / Bright / Hard) on the wet high band.
+            if (!charBypass_ && (driveSum > 0.0f || settings_.compAmount > 0.0f))
+            {
+                crushedL = charFilter_[0].process(crushedL);
+                crushedR = charFilter_[1].process(crushedR);
             }
 
             // Low band also gets some crush (spec 5.7): 50% Warm on
@@ -391,16 +411,17 @@ public:
         return (t > 1e-6f) ? std::tanh(k * u) / t : x;
     }
 
-    // Hard: asymmetric hard clip. Positive limit 1 - 0.7*drive,
-    // negative limit 75% of the positive limit. Drive 0 returns
-    // the input unchanged.
+    // Hard: asymmetric hard clip with input gain boost so low-level
+    // tracks still saturate smoothly. Positive limit 1 - 0.7*drive,
+    // negative limit 75% of the positive limit.
     static float hardShape(float x, float drive01) noexcept
     {
         if (drive01 <= 0.0f)
             return x;
+        const float driveGain = 1.0f + drive01 * 2.5f;
         const float pos = 1.0f - 0.7f * drive01; // 1.0 .. 0.3
         const float neg = pos * 0.75f;
-        return std::clamp(x, -neg, pos);
+        return std::clamp(x * driveGain, -neg, pos);
     }
 
 private:
@@ -435,6 +456,22 @@ private:
             b2 = b0;
             a1 = static_cast<float>(-2.0 * cosw / a0);
             a2 = static_cast<float>((1.0 - alpha) / a0);
+        }
+
+        void setHighShelf(float freqHz, float gainDb, double sampleRate) noexcept
+        {
+            const double A = std::pow(10.0, static_cast<double>(gainDb) / 40.0);
+            const double w0 = 2.0 * 3.141592653589793 * static_cast<double>(freqHz) / sampleRate;
+            const double cosw = std::cos(w0);
+            const double sinw = std::sin(w0);
+            const double alpha = sinw / 1.4142135623730951; // S = 1 (Q = 1/sqrt(2))
+            const double twoSqrtAAlpha = 2.0 * std::sqrt(A) * alpha;
+            const double a0 = (A + 1.0) - (A - 1.0) * cosw + twoSqrtAAlpha;
+            b0 = static_cast<float>(A * ((A + 1.0) + (A - 1.0) * cosw + twoSqrtAAlpha) / a0);
+            b1 = static_cast<float>(-2.0 * A * ((A - 1.0) + (A + 1.0) * cosw) / a0);
+            b2 = static_cast<float>(A * ((A + 1.0) + (A - 1.0) * cosw - twoSqrtAAlpha) / a0);
+            a1 = static_cast<float>(2.0 * ((A - 1.0) - (A + 1.0) * cosw) / a0);
+            a2 = static_cast<float>(((A + 1.0) - (A - 1.0) * cosw - twoSqrtAAlpha) / a0);
         }
 
         float process(float x) noexcept
@@ -477,6 +514,19 @@ private:
             lpf_[i].setLowpass(settings_.lpfCutoffHz, q, sr);
         lpfBypass_ = (settings_.lpfCutoffHz >= 20000.0f && settings_.lpfRes <= 0.0f);
 
+        // Character tone shaping: subtle presence / air shelf per mode.
+        float charFreq = 3000.0f;
+        float charGainDb = 0.0f;
+        if (settings_.character == 1)      { charFreq = 2200.0f; charGainDb = 1.5f; } // Punch
+        else if (settings_.character == 2) { charFreq = 3500.0f; charGainDb = 3.0f; } // Bright
+        else if (settings_.character == 3) { charFreq = 2500.0f; charGainDb = 2.0f; } // Hard
+        charBypass_ = (charGainDb == 0.0f);
+        if (!charBypass_)
+        {
+            for (int i = 0; i < 2; ++i)
+                charFilter_[i].setHighShelf(charFreq, charGainDb, sr);
+        }
+
         const CompParams cp = compParams(settings_.compAmount, settings_.thick);
         compAttackCoeff_ = onePoleCoeff(cp.attackMs * 0.001, sr);
         compReleaseCoeff_ = onePoleCoeff(cp.releaseMs * 0.001, sr);
@@ -496,7 +546,9 @@ private:
     std::array<Biquad, 4> monoLp_; // [L1, L2, R1, R2] at 140 Hz
     std::array<Biquad, 4> monoHp_; // matching high-pass pairs at 140 Hz
     std::array<Biquad, 2> lpf_;    // [L, R]
+    std::array<Biquad, 2> charFilter_; // [L, R]
     bool lpfBypass_ = true;
+    bool charBypass_ = true;
 
     float compAttackCoeff_ = 0.0f;
     float compReleaseCoeff_ = 0.0f;

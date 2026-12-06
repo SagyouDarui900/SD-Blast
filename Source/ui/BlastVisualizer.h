@@ -36,8 +36,10 @@ public:
 
     void sample()
     {
-        const float inDb  = processor.getInPeakDb();
-        const float outDb = processor.getOutPeakDb();
+        const float heldIn  = processor.consumeHeldInPeakDb();
+        const float heldOut = processor.consumeHeldOutPeakDb();
+        const float inDb  = (heldIn > -99.9f) ? heldIn : processor.getInPeakDb();
+        const float outDb = (heldOut > -99.9f) ? heldOut : processor.getOutPeakDb();
         const float grDb  = processor.getGainReductionDb();
 
         history[static_cast<size_t>(writeIdx)] = { inDb, outDb, grDb };

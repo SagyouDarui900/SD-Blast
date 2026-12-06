@@ -58,6 +58,7 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
     // Preset selector in the visualizer top strip (SD-Verb layout).
     for (int i = 0; i < SDBlastAudioProcessor::getNumPresets(); ++i)
         comboPreset.addItem(SDBlastAudioProcessor::getPresetName(i), i + 1);
+    comboPreset.setTextWhenNothingSelected("Custom");
     comboPreset.setSelectedId(1, juce::dontSendNotification);
     comboPreset.onChange = [this]()
     {
@@ -82,6 +83,7 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
         stateB = audioProcessor.getAPVTS().copyState();
         audioProcessor.getAPVTS().replaceState(stateA);
         audioProcessor.notePresetApplied();
+        comboPreset.setSelectedId(0, juce::dontSendNotification);
         auto& apvts = audioProcessor.getAPVTS();
         lastMacroSeen = apvts.getParameter(SDBlastAudioProcessor::paramMacro)->convertFrom0to1(
             apvts.getParameter(SDBlastAudioProcessor::paramMacro)->getValue());
@@ -94,6 +96,7 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
         stateA = audioProcessor.getAPVTS().copyState();
         audioProcessor.getAPVTS().replaceState(stateB);
         audioProcessor.notePresetApplied();
+        comboPreset.setSelectedId(0, juce::dontSendNotification);
         auto& apvts = audioProcessor.getAPVTS();
         lastMacroSeen = apvts.getParameter(SDBlastAudioProcessor::paramMacro)->convertFrom0to1(
             apvts.getParameter(SDBlastAudioProcessor::paramMacro)->getValue());
@@ -171,10 +174,27 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
 
     // Macro link: dragging Macro re-links; dragging an individual
     // Warm / Hard / Comp knob unlinks that one (spec 5.2).
-    knobMacro.slider.onEditStart = [this]() { audioProcessor.noteMacroEdit(); };
-    knobWarm.slider.onEditStart = [this]() { audioProcessor.noteManualEdit(SDBlastAudioProcessor::paramWarmDrive); };
-    knobHard.slider.onEditStart = [this]() { audioProcessor.noteManualEdit(SDBlastAudioProcessor::paramHardDrive); };
-    knobComp.slider.onEditStart = [this]() { audioProcessor.noteManualEdit(SDBlastAudioProcessor::paramCompAmount); };
+    knobMacro.slider.onEditStart = [this]()
+    {
+        audioProcessor.noteMacroEdit();
+        syncLinkedKnobsToMacro();
+        comboPreset.setSelectedId(0, juce::dontSendNotification);
+    };
+    knobWarm.slider.onEditStart = [this]()
+    {
+        audioProcessor.noteManualEdit(SDBlastAudioProcessor::paramWarmDrive);
+        comboPreset.setSelectedId(0, juce::dontSendNotification);
+    };
+    knobHard.slider.onEditStart = [this]()
+    {
+        audioProcessor.noteManualEdit(SDBlastAudioProcessor::paramHardDrive);
+        comboPreset.setSelectedId(0, juce::dontSendNotification);
+    };
+    knobComp.slider.onEditStart = [this]()
+    {
+        audioProcessor.noteManualEdit(SDBlastAudioProcessor::paramCompAmount);
+        comboPreset.setSelectedId(0, juce::dontSendNotification);
+    };
 
     lblGr.setJustificationType(juce::Justification::centred);
     lblGr.setFont(lookAndFeel.getNumericFontOptions(11.5f));
@@ -288,6 +308,7 @@ void SDBlastAudioProcessorEditor::randomizeCrush()
     audioProcessor.noteManualEdit(SDBlastAudioProcessor::paramWarmDrive);
     audioProcessor.noteManualEdit(SDBlastAudioProcessor::paramHardDrive);
     audioProcessor.noteManualEdit(SDBlastAudioProcessor::paramCompAmount);
+    comboPreset.setSelectedId(0, juce::dontSendNotification);
     setRandom(SDBlastAudioProcessor::paramWarmDrive, 0.0f, 60.0f);
     setRandom(SDBlastAudioProcessor::paramHardDrive, 0.0f, 60.0f);
     // LPF cutoff: log-uniform between 2 kHz and 20 kHz.
@@ -674,6 +695,37 @@ void SDBlastAudioProcessorEditor::resized()
     }
 }
 
+void SDBlastAudioProcessorEditor::syncLinkedKnobsToMacro()
+{
+    auto& apvts = audioProcessor.getAPVTS();
+    const int character = static_cast<int>(std::round(
+        apvts.getParameter(SDBlastAudioProcessor::paramCharacter)->convertFrom0to1(
+            apvts.getParameter(SDBlastAudioProcessor::paramCharacter)->getValue())));
+    const float macro = apvts.getParameter(SDBlastAudioProcessor::paramMacro)->convertFrom0to1(
+        apvts.getParameter(SDBlastAudioProcessor::paramMacro)->getValue());
+    const sdblast::MacroTargets targets = sdblast::macroTargets(character);
+    const float macroFrac = macro * 0.01f;
+
+    auto syncParam = [&](bool linked, const juce::String& id, float targetPlain, const juce::Slider& sl)
+    {
+        if (!linked || sl.isMouseButtonDown())
+            return;
+        if (auto* p = apvts.getParameter(id))
+        {
+            const float current = p->convertFrom0to1(p->getValue());
+            if (std::abs(current - targetPlain) > 0.05f)
+                p->setValueNotifyingHost(p->convertTo0to1(targetPlain));
+        }
+    };
+
+    syncParam(audioProcessor.isWarmLinked(), SDBlastAudioProcessor::paramWarmDrive,
+              targets.warm * macroFrac, knobWarm.slider);
+    syncParam(audioProcessor.isHardLinked(), SDBlastAudioProcessor::paramHardDrive,
+              targets.hard * macroFrac, knobHard.slider);
+    syncParam(audioProcessor.isCompLinked(), SDBlastAudioProcessor::paramCompAmount,
+              targets.comp * macroFrac, knobComp.slider);
+}
+
 void SDBlastAudioProcessorEditor::timerCallback()
 {
     visualizer.sample();
@@ -692,6 +744,7 @@ void SDBlastAudioProcessorEditor::timerCallback()
         lastStateRestoreSeen = restoreNow;
         lastMacroSeen = macroNow;
         lastCharacterSeen = charNow;
+        comboPreset.setSelectedId(0, juce::dontSendNotification);
         applyTheme();
     }
     else if (macroNow != lastMacroSeen || charNow != lastCharacterSeen)
@@ -699,7 +752,13 @@ void SDBlastAudioProcessorEditor::timerCallback()
         lastMacroSeen = macroNow;
         lastCharacterSeen = charNow;
         audioProcessor.noteMacroEdit();
+        comboPreset.setSelectedId(0, juce::dontSendNotification);
     }
+
+    // Keep linked Warm / Hard / Comp knobs visually synchronized with Macro
+    // so dragging an individual knob afterwards starts smoothly from the
+    // current effective value without jumping.
+    syncLinkedKnobsToMacro();
 
     // Sidebar readout cache.
     const int charIdx = static_cast<int>(std::round(charNow));
@@ -723,9 +782,15 @@ void SDBlastAudioProcessorEditor::timerCallback()
        << std::fixed << std::setprecision(1) << audioProcessor.getOutPeakDb() << " dB";
     lblGr.setText(juce::String(ss.str()), juce::dontSendNotification);
 
+    const float agDb = audioProcessor.getAutoGainDb();
+    juce::String linkTag;
+    if (audioProcessor.isWarmLinked()) linkTag << "W";
+    if (audioProcessor.isHardLinked()) linkTag << "H";
+    if (audioProcessor.isCompLinked()) linkTag << "C";
+    if (linkTag.isEmpty()) linkTag = "-";
+
     std::ostringstream eff;
-    eff << "W " << std::fixed << std::setprecision(0) << warmEff
-        << "%  H " << std::fixed << std::setprecision(0) << hardEff
-        << "%  C " << std::fixed << std::setprecision(0) << compEff << "%";
+    eff << "AG " << (agDb >= 0.0f ? "+" : "") << std::fixed << std::setprecision(1) << agDb
+        << " dB  L:" << linkTag.toStdString();
     lblEffective.setText(juce::String(eff.str()), juce::dontSendNotification);
 }

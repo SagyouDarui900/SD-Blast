@@ -585,6 +585,72 @@ void testEditorLayoutAndRestore()
 
     std::cout << "  [OK] editor layout (720x560 / 1440x1120) and state restore with open editor\n";
 }
+void testBypassLatencyAndLargeBlock()
+{
+    // 1. Bypass at 2x oversampling must remain latency-aligned with reported PDC.
+    {
+        SDBlastAudioProcessor proc;
+        proc.prepareToPlay(kSampleRate, 512);
+        setCleanDefaults(proc);
+        setParam(proc, "oversampling", 1.0f); // 2x
+        setParam(proc, "warm_drive", 100.0f);
+        juce::AudioBuffer<float> warmup(2, 512);
+        warmup.clear();
+        juce::MidiBuffer midi;
+        proc.processBlock(warmup, midi);
+        const int latency = proc.getLatencySamples();
+        CHECK(latency == 4);
+
+        setParam(proc, "bypass", 1.0f);
+        juce::AudioBuffer<float> buffer(2, 512);
+        std::vector<float> inHist, outHist;
+        double phase = 0.0;
+        for (int b = 0; b < 4; ++b)
+        {
+            fillSinePhase(buffer, 0.5f, 1000.0, phase);
+            for (int i = 0; i < 512; ++i)
+                inHist.push_back(buffer.getSample(0, i));
+            proc.processBlock(buffer, midi);
+            for (int i = 0; i < 512; ++i)
+                outHist.push_back(buffer.getSample(0, i));
+        }
+        float maxDiff = 0.0f;
+        for (size_t n = 1024; n < outHist.size(); ++n)
+            maxDiff = std::max(maxDiff, std::abs(outHist[n] - inHist[n - static_cast<size_t>(latency)]));
+        CHECK(maxDiff < 1e-6f);
+    }
+
+    // 2. Oversampling Mix 0% with block larger than prepared samplesPerBlock.
+    {
+        SDBlastAudioProcessor proc;
+        proc.prepareToPlay(kSampleRate, 512);
+        setCleanDefaults(proc);
+        setParam(proc, "oversampling", 1.0f); // 2x
+        setParam(proc, "warm_drive", 100.0f);
+        setParam(proc, "mix", 0.0f);
+
+        juce::AudioBuffer<float> buffer(2, 2048);
+        juce::MidiBuffer midi;
+        std::vector<float> inHist, outHist;
+        double phase = 0.0;
+        for (int b = 0; b < 4; ++b)
+        {
+            fillSinePhase(buffer, 0.5f, 1000.0, phase);
+            for (int i = 0; i < 2048; ++i)
+                inHist.push_back(buffer.getSample(0, i));
+            proc.processBlock(buffer, midi);
+            for (int i = 0; i < 2048; ++i)
+                outHist.push_back(buffer.getSample(0, i));
+        }
+        const int latency = proc.getLatencySamples();
+        float maxDiff = 0.0f;
+        for (size_t n = 4096; n < outHist.size(); ++n)
+            maxDiff = std::max(maxDiff, std::abs(outHist[n] - inHist[n - static_cast<size_t>(latency)]));
+        CHECK(maxDiff < 3.16e-5f);
+    }
+
+    std::cout << "  [OK] bypass latency alignment and oversized block chunking\n";
+}
 } // namespace
 
 int main()
@@ -605,6 +671,7 @@ int main()
     testStateSaveRestore();
     testNonFiniteInputGuard();
     testEditorLayoutAndRestore();
+    testBypassLatencyAndLargeBlock();
 
     std::cout << "All ProcessorTest checks PASSED.\n";
     return 0;

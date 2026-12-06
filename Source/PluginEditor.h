@@ -125,6 +125,7 @@ private:
     void timerCallback() override;
     void applyTheme();
     void randomizeCrush();
+    void syncLinkedKnobsToMacro();
     void setupKnob(LabeledKnob& knob, const juce::String& paramId, const juce::String& name,
                    std::function<juce::String(double)> textFormatter = nullptr,
                    std::function<double(const juce::String&)> textParser = nullptr);

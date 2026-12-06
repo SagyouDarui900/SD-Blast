@@ -28,6 +28,14 @@ void setPlain(juce::AudioProcessorValueTreeState& apvts, const juce::String& id,
     if (auto* p = apvts.getParameter(id))
         p->setValueNotifyingHost(p->convertTo0to1(plain));
 }
+
+void updateAtomicMax(std::atomic<float>& target, float value) noexcept
+{
+    float prev = target.load(std::memory_order_relaxed);
+    while (prev < value && !target.compare_exchange_weak(prev, value, std::memory_order_relaxed))
+    {
+    }
+}
 } // namespace
 
 SDBlastAudioProcessor::SDBlastAudioProcessor()
@@ -205,6 +213,7 @@ bool SDBlastAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) c
 void SDBlastAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
     const int safeBlockSize = std::max(samplesPerBlock, 1);
+    preparedBlockSize = safeBlockSize;
 
     // Engine is prepared for the highest rate it will ever run at
     // (base rate x 4) so switching the oversampling factor never allocates.
@@ -225,7 +234,10 @@ void SDBlastAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
 
     inPeakDb.store(-100.0f, std::memory_order_relaxed);
     outPeakDb.store(-100.0f, std::memory_order_relaxed);
+    heldInPeakDb.store(-100.0f, std::memory_order_relaxed);
+    heldOutPeakDb.store(-100.0f, std::memory_order_relaxed);
     grDb.store(0.0f, std::memory_order_relaxed);
+    autoGainDb.store(0.0f, std::memory_order_relaxed);
 }
 
 void SDBlastAudioProcessor::releaseResources()
@@ -271,16 +283,50 @@ void SDBlastAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     }
     const float inDb = (inPeak > 1e-9f) ? 20.0f * std::log10(inPeak) : -100.0f;
     inPeakDb.store(inDb, std::memory_order_relaxed);
+    updateAtomicMax(heldInPeakDb, inDb);
 
     const bool bypass = *apvts.getRawParameterValue(paramBypass) > 0.5f;
     if (bypass)
     {
         engine.reset(); // clear filter / RMS state so un-bypassing is clean
-        for (auto& chBuf : dryDelayBuffer)
-            std::fill(chBuf.begin(), chBuf.end(), 0.0f);
-        dryDelayWritePos = 0;
+        const int latency = getLatencySamples();
+        const int bufLen = static_cast<int>(dryDelayBuffer[0].size());
+        if (latency > 0 && bufLen >= latency + 1)
+        {
+            // Keep outputting latency-aligned dry audio while bypassed so
+            // DAW PDC timing does not shift when toggling bypass at 2x/4x.
+            for (int offset = 0; offset < numSamples; offset += preparedBlockSize)
+            {
+                const int chunk = std::min(preparedBlockSize, numSamples - offset);
+                const int startWrite = dryDelayWritePos;
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    float* bufPtr = buffer.getWritePointer(ch) + offset;
+                    float* ring = dryDelayBuffer[static_cast<size_t>(ch)].data();
+                    int wp = startWrite;
+                    int rp = (startWrite - latency + bufLen) % bufLen;
+                    for (int i = 0; i < chunk; ++i)
+                    {
+                        const float inSample = bufPtr[i];
+                        ring[wp] = inSample;
+                        bufPtr[i] = ring[rp];
+                        if (++wp >= bufLen) wp = 0;
+                        if (++rp >= bufLen) rp = 0;
+                    }
+                }
+                dryDelayWritePos = (startWrite + chunk) % bufLen;
+            }
+        }
+        else
+        {
+            for (auto& chBuf : dryDelayBuffer)
+                std::fill(chBuf.begin(), chBuf.end(), 0.0f);
+            dryDelayWritePos = 0;
+        }
         outPeakDb.store(inDb, std::memory_order_relaxed);
+        updateAtomicMax(heldOutPeakDb, inDb);
         grDb.store(0.0f, std::memory_order_relaxed);
+        autoGainDb.store(0.0f, std::memory_order_relaxed);
         return;
     }
 
@@ -323,6 +369,8 @@ void SDBlastAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     settings.safetyCeiling = static_cast<int>(*apvts.getRawParameterValue(paramSafetyCeiling));
     settings.mix = *apvts.getRawParameterValue(paramMix);
     settings.outputDb = *apvts.getRawParameterValue(paramOutput);
+    settings.macroPreDrive = linkWarm.load(std::memory_order_relaxed)
+                          || linkHard.load(std::memory_order_relaxed);
 
     const int factor = settings.oversampling;
     if (factor != currentFactor)
@@ -341,7 +389,12 @@ void SDBlastAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     if (factor == 1)
     {
         engine.setSettings(settings);
-        engine.process(buffer.getWritePointer(0), buffer.getWritePointer(1), numSamples);
+        for (int offset = 0; offset < numSamples; offset += preparedBlockSize)
+        {
+            const int chunk = std::min(preparedBlockSize, numSamples - offset);
+            engine.process(buffer.getWritePointer(0) + offset,
+                           buffer.getWritePointer(1) + offset, chunk);
+        }
     }
     else
     {
@@ -356,53 +409,55 @@ void SDBlastAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
         engine.setSettings(settings);
 
         const int bufLen = static_cast<int>(dryDelayBuffer[0].size());
-        const int latency = std::clamp(getLatencySamples(), 0, std::max(0, bufLen - numSamples - 1));
-        const int startWrite = dryDelayWritePos;
-        if (bufLen >= numSamples + latency + 1)
+        const int latency = std::clamp(getLatencySamples(), 0, std::max(0, bufLen - 1));
+        const int maxChunk = std::max(1, std::min(preparedBlockSize, bufLen - latency - 1));
+        auto& os = (factor == 2) ? oversampling2x : oversampling4x;
+        juce::dsp::AudioBlock<float> fullBlock = juce::dsp::AudioBlock<float>(buffer).getSubsetChannelBlock(0, 2);
+
+        for (int offset = 0; offset < numSamples; offset += maxChunk)
         {
+            const int chunk = std::min(maxChunk, numSamples - offset);
+            const int startWrite = dryDelayWritePos;
+
             for (int ch = 0; ch < 2; ++ch)
             {
-                const float* src = buffer.getReadPointer(ch);
+                const float* src = buffer.getReadPointer(ch) + offset;
                 float* dst = dryDelayBuffer[static_cast<size_t>(ch)].data();
                 int wp = startWrite;
-                for (int i = 0; i < numSamples; ++i)
+                for (int i = 0; i < chunk; ++i)
                 {
                     dst[wp] = src[i];
                     if (++wp >= bufLen) wp = 0;
                 }
             }
-            dryDelayWritePos = (startWrite + numSamples) % bufLen;
-        }
+            dryDelayWritePos = (startWrite + chunk) % bufLen;
 
-        juce::dsp::AudioBlock<float> block = juce::dsp::AudioBlock<float>(buffer).getSubsetChannelBlock(0, 2);
-        auto& os = (factor == 2) ? oversampling2x : oversampling4x;
-        auto upBlock = os.processSamplesUp(block);
-        engine.process(upBlock.getChannelPointer(0), upBlock.getChannelPointer(1),
-                       static_cast<int>(upBlock.getNumSamples()));
-        os.processSamplesDown(block);
+            auto chunkBlock = fullBlock.getSubBlock(static_cast<size_t>(offset), static_cast<size_t>(chunk));
+            auto upBlock = os.processSamplesUp(chunkBlock);
+            engine.process(upBlock.getChannelPointer(0), upBlock.getChannelPointer(1),
+                           static_cast<int>(upBlock.getNumSamples()));
+            os.processSamplesDown(chunkBlock);
 
-        // Final safety clamp on the wet signal before mixing and output trim.
-        if (settings.safetyCeiling == 1)
-        {
-            const float clampLin = std::pow(10.0f, -0.2f / 20.0f);
-            for (int ch = 0; ch < 2; ++ch)
+            // Final safety clamp on the wet signal before mixing and output trim.
+            if (settings.safetyCeiling == 1)
             {
-                auto* data = buffer.getWritePointer(ch);
-                for (int i = 0; i < numSamples; ++i)
-                    data[i] = std::clamp(data[i], -clampLin, clampLin);
+                const float clampLin = std::pow(10.0f, -0.2f / 20.0f);
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    auto* data = buffer.getWritePointer(ch) + offset;
+                    for (int i = 0; i < chunk; ++i)
+                        data[i] = std::clamp(data[i], -clampLin, clampLin);
+                }
             }
-        }
 
-        if (bufLen >= numSamples + latency + 1)
-        {
             int rp = (startWrite - latency + bufLen) % bufLen;
-            for (int i = 0; i < numSamples; ++i)
+            for (int i = 0; i < chunk; ++i)
             {
                 for (int ch = 0; ch < 2; ++ch)
                 {
                     const float dry = dryDelayBuffer[static_cast<size_t>(ch)][static_cast<size_t>(rp)];
-                    const float wet = buffer.getSample(ch, i);
-                    buffer.setSample(ch, i, (dry * dryProportion + wet * mixProportion) * outputGain);
+                    const float wet = buffer.getSample(ch, offset + i);
+                    buffer.setSample(ch, offset + i, (dry * dryProportion + wet * mixProportion) * outputGain);
                 }
                 if (++rp >= bufLen) rp = 0;
             }
@@ -418,7 +473,9 @@ void SDBlastAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     }
     const float outDb = (outPeak > 1e-9f) ? 20.0f * std::log10(outPeak) : -100.0f;
     outPeakDb.store(outDb, std::memory_order_relaxed);
+    updateAtomicMax(heldOutPeakDb, outDb);
     grDb.store(engine.getGainReductionDb(), std::memory_order_relaxed);
+    autoGainDb.store(engine.getAutoGainDb(), std::memory_order_relaxed);
 }
 
 juce::AudioProcessorEditor* SDBlastAudioProcessor::createEditor()

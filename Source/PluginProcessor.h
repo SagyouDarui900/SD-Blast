@@ -44,6 +44,9 @@ public:
     float getInPeakDb() const noexcept { return inPeakDb.load(std::memory_order_relaxed); }
     float getOutPeakDb() const noexcept { return outPeakDb.load(std::memory_order_relaxed); }
     float getGainReductionDb() const noexcept { return grDb.load(std::memory_order_relaxed); }
+    float getAutoGainDb() const noexcept { return autoGainDb.load(std::memory_order_relaxed); }
+    float consumeHeldInPeakDb() noexcept { return heldInPeakDb.exchange(-100.0f, std::memory_order_relaxed); }
+    float consumeHeldOutPeakDb() noexcept { return heldOutPeakDb.exchange(-100.0f, std::memory_order_relaxed); }
 
     // Theme ID: 0=LightOrange, 1=DarkOrange, 2=LightCyan, 3=DarkCyan
     // (default LightOrange, like SD-Verb; a restored state overrides it)
@@ -61,6 +64,9 @@ public:
     float getEffectiveWarm() const noexcept { return effectiveWarm.load(std::memory_order_relaxed); }
     float getEffectiveHard() const noexcept { return effectiveHard.load(std::memory_order_relaxed); }
     float getEffectiveComp() const noexcept { return effectiveComp.load(std::memory_order_relaxed); }
+    bool isWarmLinked() const noexcept { return linkWarm.load(std::memory_order_relaxed); }
+    bool isHardLinked() const noexcept { return linkHard.load(std::memory_order_relaxed); }
+    bool isCompLinked() const noexcept { return linkComp.load(std::memory_order_relaxed); }
     uint64_t getStateRestoreCount() const noexcept { return stateRestoreCount.load(std::memory_order_relaxed); }
 
     // Presets (spec section 7). Index: 0 Default, 1 Warm Glue,
@@ -101,6 +107,7 @@ private:
     juce::dsp::Oversampling<float> oversampling4x;
     std::array<std::vector<float>, 2> dryDelayBuffer;
     int dryDelayWritePos = 0;
+    int preparedBlockSize = 512;
     int currentFactor = 1; // 1, 2 or 4
 
     std::atomic<bool> linkWarm { false };
@@ -114,7 +121,10 @@ private:
     std::atomic<uint64_t> stateRestoreCount { 0 };
     std::atomic<float> inPeakDb { -100.0f };
     std::atomic<float> outPeakDb { -100.0f };
+    std::atomic<float> heldInPeakDb { -100.0f };
+    std::atomic<float> heldOutPeakDb { -100.0f };
     std::atomic<float> grDb { 0.0f };
+    std::atomic<float> autoGainDb { 0.0f };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SDBlastAudioProcessor)
 };

@@ -421,6 +421,59 @@ void testNonFiniteInput()
     checkNear(l[10], 0.0f, 0.01f, "NaN input silenced");
     std::cout << "  [OK] non-finite input guard\n";
 }
+void testSmoothLowDriveAndCharacterTone()
+{
+    // 1. Warm 1% must stay close to the dry input (no 0% -> 1% discontinuity).
+    {
+        sdblast::BlastEngine eng;
+        eng.prepare(kSampleRate, kBlock);
+        auto s = baseSettings();
+        s.warmDrive = 1.0f;
+        eng.setSettings(s);
+        std::vector<float> l(kBlock), r(kBlock);
+        fillSine(l, r, 0.5f, 1000.0);
+        const std::vector<float> origL = l;
+        eng.process(l.data(), r.data(), kBlock);
+        float maxDiff = 0.0f;
+        for (int i = 0; i < kBlock; ++i)
+            maxDiff = std::max(maxDiff, std::abs(l[i] - origL[i]));
+        std::cout << "  Warm 1% max diff from dry: " << maxDiff << "\n";
+        CHECK(maxDiff < 0.01f);
+    }
+
+    // 2. Hard 100% must saturate even a quiet -16 dBFS (0.15) signal.
+    {
+        auto s = baseSettings();
+        s.macro = 0.0f;
+        s.hardDrive = 100.0f;
+        const double thd = measureThd(s, 1000.0, 0.15f);
+        std::cout << "  Hard 100% at 0.15 amp THD: " << thd << "%\n";
+        CHECK(thd > 10.0);
+    }
+
+    // 3. Character Bright must boost high frequencies relative to Warm.
+    auto highBandRms = [](int character)
+    {
+        sdblast::BlastEngine eng;
+        eng.prepare(kSampleRate, kBlock);
+        auto s = baseSettings();
+        s.character = character;
+        s.warmDrive = 30.0f;
+        eng.setSettings(s);
+        std::vector<float> l(kBlock), r(kBlock);
+        for (int b = 0; b < 8; ++b)
+        {
+            fillSine(l, r, 0.25f, 8000.0);
+            eng.process(l.data(), r.data(), kBlock);
+        }
+        return rmsOf(l, r);
+    };
+    const float warmHi = highBandRms(0);
+    const float brightHi = highBandRms(2);
+    std::cout << "  8 kHz RMS Warm=" << warmHi << " Bright=" << brightHi << "\n";
+    CHECK(brightHi > warmHi * 1.2f);
+    std::cout << "  [OK] smooth low drive, quiet hard clip, character tone\n";
+}
 } // namespace
 
 int main()
@@ -436,6 +489,7 @@ int main()
     testCeiling();
     testAutoGain();
     testNonFiniteInput();
+    testSmoothLowDriveAndCharacterTone();
     std::cout << "All BlastEngineTest checks PASSED.\n";
     return 0;
 }
