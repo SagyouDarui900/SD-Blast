@@ -3,17 +3,32 @@
 #include <iomanip>
 #include <sstream>
 
-// SD-Verb-style editor: 720x560, fixed aspect ratio, 164 px left
+// SD-Verb-style editor: 720x500, fixed aspect ratio, 164 px left
 // sidebar with honeycomb decor, rotary knobs (RetroSlider) in three
 // sections, waveform + GR visualizer on top. The DSP, parameters,
 // Macro link behaviour and presets are unchanged from the bar-slider
-// editor (spec 5.2, 7).
+// editor. The palette is the fixed Light / Orange palette shared
+// with SD-EQ; there is no theme switch.
 
 namespace
 {
 constexpr int kBaseWidth  = 720;
 constexpr int kBaseHeight = 500;
 constexpr int kVisHeight  = 158;
+
+// Chamfered rectangle: top-right corner cut at 45 degrees (Y2K header
+// shape, same as SD-EQ).
+void drawChamferedRect(juce::Graphics& g, float x, float y, float w, float h, float ch)
+{
+    juce::Path p;
+    p.startNewSubPath(x, y);
+    p.lineTo(x + w - ch, y);
+    p.lineTo(x + w, y + ch);
+    p.lineTo(x + w, y + h);
+    p.lineTo(x, y + h);
+    p.closeSubPath();
+    g.fillPath(p);
+}
 
 void addHexagonToPath(juce::Path& path, float cx, float cy, float radius)
 {
@@ -50,8 +65,6 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
     : AudioProcessorEditor(p), audioProcessor(p), visualizer(p, lookAndFeel)
 {
     setLookAndFeel(&lookAndFeel);
-
-    currentTheme.setThemeId(static_cast<sdblast::ThemeId>(audioProcessor.getSavedThemeId()));
 
     addAndMakeVisible(visualizer);
 
@@ -114,23 +127,6 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
 
     btnBypass.setClickingTogglesState(true);
     addAndMakeVisible(btnBypass);
-
-    btnThemeToggle.onClick = [this]()
-    {
-        const auto id = static_cast<sdblast::ThemeId>(
-            (static_cast<int>(currentTheme.themeId) & 2) | (currentTheme.isLight() ? 1 : 0));
-        currentTheme.setThemeId(id);
-        applyTheme();
-    };
-    addAndMakeVisible(btnThemeToggle);
-    btnColorTheme.onClick = [this]()
-    {
-        const auto id = static_cast<sdblast::ThemeId>(
-            (currentTheme.isCyan() ? 0 : 2) | (static_cast<int>(currentTheme.themeId) & 1));
-        currentTheme.setThemeId(id);
-        applyTheme();
-    };
-    addAndMakeVisible(btnColorTheme);
 
     comboCharacter.addItem("Warm", 1);
     comboCharacter.addItem("Punch", 2);
@@ -213,11 +209,11 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
         s->onEditStart = markCustom;
 
     lblGr.setJustificationType(juce::Justification::centred);
-    lblGr.setFont(lookAndFeel.getNumericFontOptions(11.5f));
+    lblGr.setFont(lookAndFeel.monoFont(11.5f));
     addAndMakeVisible(lblGr);
 
     lblEffective.setJustificationType(juce::Justification::centred);
-    lblEffective.setFont(lookAndFeel.getNumericFontOptions(11.5f));
+    lblEffective.setFont(lookAndFeel.monoFont(11.5f));
     addAndMakeVisible(lblEffective);
 
     auto& apvts = audioProcessor.getAPVTS();
@@ -250,10 +246,10 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
     lastHardEff = audioProcessor.getEffectiveHard();
     lastCompEff = audioProcessor.getEffectiveComp();
 
-    applyTheme();
+    applyColours();
     uiReady = true;
-    // Aspect-ratio locked resizing (540x420 .. 1440x1120), SD-Verb style.
-    // setSize / setResizable / setResizeLimits are called after applyTheme
+    // Aspect-ratio locked resizing (540x375 .. 1440x1000), SD-Verb style.
+    // setSize / setResizable / setResizeLimits are called after applyColours
     // (editor crash fix, 2026-12-05).
     setResizable(true, true);
     if (auto* boundsConstrainer = getConstrainer())
@@ -301,7 +297,7 @@ void SDBlastAudioProcessorEditor::setupKnob(LabeledKnob& knob, const juce::Strin
 
     knob.label.setText(name, juce::dontSendNotification);
     knob.label.setJustificationType(juce::Justification::centred);
-    knob.label.setFont(lookAndFeel.getNumericFontOptions(11.5f));
+    knob.label.setFont(lookAndFeel.monoFont(11.5f));
     addAndMakeVisible(knob.label);
 }
 
@@ -339,13 +335,10 @@ void SDBlastAudioProcessorEditor::randomizeCrush()
     setRandom(SDBlastAudioProcessor::paramCompAmount, 0.0f, 80.0f);
 }
 
-void SDBlastAudioProcessorEditor::applyTheme()
+// Fixed Light / Orange colours for the labels, slider text boxes and
+// combo boxes. There is no theme to apply.
+void SDBlastAudioProcessorEditor::applyColours()
 {
-    lookAndFeel.setTheme(currentTheme.themeId);
-    audioProcessor.setSavedThemeId(static_cast<int>(currentTheme.themeId));
-    btnThemeToggle.setButtonText(currentTheme.isLight() ? "LIGHT" : "DARK");
-    btnColorTheme.setButtonText(currentTheme.isCyan() ? "CYN" : "ORG");
-
     const auto& pal = lookAndFeel.getCurrentPalette();
     for (auto* lbl : { &knobWarm.label, &knobHard.label, &knobLpfCutoff.label, &knobLpfRes.label,
                        &knobComp.label, &knobMix.label, &knobOutput.label,
@@ -385,7 +378,10 @@ void SDBlastAudioProcessorEditor::rebuildSidebarDecorPath()
 
     const float sbW = static_cast<float>(getWidth()) * (164.0f / static_cast<float>(kBaseWidth));
 
-    // --- 1. Upper-right accent honeycomb + 45-deg parallel lines (SD-Verb) ---
+    // --- 1. Zone A: upper-right honeycomb + 45-deg parallel lines, with a
+    // diode symbol (triangle + bar) in series on each vertical run and a
+    // rectangular terminal pad at the end of the outer run. The title
+    // text (x = 12..134) stays clear of this zone.
     {
         const float rTop = 13.5f * scale;
         const float cx1 = sbW - 14.0f * scaleX;
@@ -401,22 +397,36 @@ void SDBlastAudioProcessorEditor::rebuildSidebarDecorPath()
             sidebarDecorStrokePath.lineTo(sbW - 22.0f * scaleX - off, 6.0f * scaleY + off);
             sidebarDecorStrokePath.lineTo(sbW - 8.0f * scaleX - off, 20.0f * scaleY + off * 1.6f);
             sidebarDecorStrokePath.lineTo(sbW - 8.0f * scaleX - off, 125.0f * scaleY);
+
+            // Diode symbol on the vertical run: triangle pointing down,
+            // then a bar across the wire.
+            const float vx = sbW - 8.0f * scaleX - off;
+            const float tw = 6.0f * scale;
+            sidebarDecorStrokePath.startNewSubPath(vx - tw, 38.0f * scaleY);
+            sidebarDecorStrokePath.lineTo(vx + tw, 38.0f * scaleY);
+            sidebarDecorStrokePath.lineTo(vx, 50.0f * scaleY);
+            sidebarDecorStrokePath.closeSubPath();
+            sidebarDecorStrokePath.startNewSubPath(vx - tw, 50.0f * scaleY);
+            sidebarDecorStrokePath.lineTo(vx + tw, 50.0f * scaleY);
         }
+        // Terminal pad at the end of the outer run.
+        const float px = sbW - 8.0f * scaleX;
+        sidebarDecorStrokePath.addRectangle(px - 6.0f * scale, 118.0f * scaleY, 12.0f * scale, 10.0f * scale);
     }
 
-    // --- 2. Main Y2K Honeycomb Cluster (y = 240..360, below the readouts) ---
+    // --- 2. Zone B: dense honeycomb cluster (7 hexagons, y = 278..352,
+    // below the readouts). The centre hexagon is double-lined; the
+    // surrounding hexagons are mostly filled, for the high signal
+    // density of a clipping stage.
     struct HexSpec { float x; float y; float r; int style; }; // 0: double-stroke, 1: solid white, 2: solid subDecor + stroke
     const HexSpec cluster[] = {
-        {  38.0f, 276.0f, 20.0f, 0 },
-        {  72.0f, 295.0f, 20.0f, 1 },
-        {  38.0f, 315.0f, 19.0f, 2 },
-        { 104.0f, 275.0f, 15.0f, 0 },
-        { 105.0f, 313.0f, 16.0f, 0 },
-        {  72.0f, 334.0f, 15.0f, 1 },
-        {  14.0f, 297.0f, 12.0f, 1 },
-        {  16.0f, 340.0f, 11.0f, 0 },
-        { 128.0f, 338.0f, 12.0f, 2 },
-        { 132.0f, 250.0f, 10.0f, 0 }
+        {  72.0f, 300.0f, 22.0f, 0 },
+        { 106.0f, 281.0f, 15.0f, 1 },
+        {  38.0f, 281.0f, 15.0f, 2 },
+        { 106.0f, 319.0f, 15.0f, 1 },
+        {  38.0f, 319.0f, 14.0f, 2 },
+        {  72.0f, 339.0f, 13.0f, 0 },
+        { 130.0f, 300.0f, 12.0f, 1 }
     };
 
     for (const auto& h : cluster)
@@ -437,12 +447,13 @@ void SDBlastAudioProcessorEditor::rebuildSidebarDecorPath()
         else
         {
             addHexagonToPath(sidebarDecorStrokePath, cx, cy, r);
-            addHexagonToPath(sidebarDecorStrokePath, cx, cy, r * 0.64f);
+            addHexagonToPath(sidebarDecorStrokePath, cx, cy, r * 0.68f);
         }
     }
 
-    // --- 3. 2 parallel 45-degree bent vector lines around lower cluster ---
-    for (int k = 0; k < 2; ++k)
+    // --- 3. Three parallel 45-degree bent vector lines (4.0 px offset)
+    // around the lower cluster.
+    for (int k = 0; k < 3; ++k)
     {
         const float off = static_cast<float>(k) * 4.0f * scale;
         sidebarDecorStrokePath.startNewSubPath(0.0f, 246.0f * scaleY + off);
@@ -504,53 +515,57 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
         }
     }
 
-    // Divider line inside right edge of sidebar + crisp outer edge
-    g.setColour(pal.baseBg);
-    g.fillRect(sidebarW - 4.0f * scaleX, 0.0f, 2.0f, static_cast<float>(getHeight()));
+    // Sidebar boundary (SD-EQ): a textMain line with a mainAccent via
+    // at each end.
     g.setColour(pal.textMain);
-    g.fillRect(sidebarW - 1.5f, 0.0f, 1.5f, static_cast<float>(getHeight()));
+    g.fillRect(sidebarW - 2.0f * scaleX, 0.0f, 2.0f * scaleX, static_cast<float>(getHeight()));
+    g.setColour(pal.mainAccent);
+    g.fillEllipse(sidebarW - 2.8f * scaleX, 2.2f * scaleY, 3.6f * scale, 3.6f * scale);
+    g.fillEllipse(sidebarW - 2.8f * scaleX, static_cast<float>(getHeight()) - 5.8f * scaleY, 3.6f * scale, 3.6f * scale);
 
-    // Sidebar text: Title & sub-label. 20 pt keeps "SD-Blast" (8 chars)
-    // inside the 164 px sidebar (the old 86 px header label clipped it).
+    // Sidebar text: Title & sub-label. "SD-Blast" at 20 pt Audiowide
+    // measures 102 px and fits the 134 px title area.
     g.setColour(pal.textInverted);
-    g.setFont(lookAndFeel.getHeavyFontOptions(20.0f * scaleY));
+    g.setFont(lookAndFeel.displayFont(20.0f * scaleY));
     g.drawFittedText("SD-Blast", juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(11.0f * scaleY),
                                                       juce::roundToInt(sidebarW - 30.0f * scaleX), juce::roundToInt(30.0f * scaleY)),
                      juce::Justification::centredLeft, 1, 0.80f);
 
-    g.setFont(lookAndFeel.getNumericFontOptions(10.8f * scaleY));
+    g.setFont(lookAndFeel.displayFont(10.5f * scaleY));
     g.drawFittedText("CRUSH & SATURATE", juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(41.0f * scaleY),
                                                                juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(14.0f * scaleY)),
                      juce::Justification::centredLeft, 1, 0.80f);
 
-    // Micro spec graphic line below title
+    // Micro spec tag below the title. The tag text is shortened so it
+    // fits at mono 10.5 pt (124.7 px in the 138 px tag).
     g.setColour(pal.headerBandBg);
     g.fillRect(12.0f * scaleX, 57.0f * scaleY, sidebarW - 26.0f * scaleX, 13.0f * scaleY);
     g.setColour(pal.textInverted);
-    g.setFont(lookAndFeel.getNumericFontOptions(8.0f * scaleY));
-    g.drawFittedText("CRUSH // TRACK INSERT // VST3",
+    g.setFont(lookAndFeel.monoFont(10.5f * scaleY));
+    g.drawFittedText("CRUSH // TRACK // VST3",
                      juce::Rectangle<int>(juce::roundToInt(15.0f * scaleX), juce::roundToInt(57.0f * scaleY),
                                           juce::roundToInt(sidebarW - 32.0f * scaleX), juce::roundToInt(13.0f * scaleY)),
                      juce::Justification::centredLeft, 1, 0.80f);
 
-    // Sidebar readouts: MACRO & CHARACTER
+    // Sidebar readouts: MACRO & CHARACTER (label display 10.5 pt,
+    // value display 18 pt, same hierarchy as SD-EQ).
     static const char* kCharacterNames[4] = { "Warm", "Punch", "Bright", "Hard" };
     g.setColour(pal.textInverted);
-    g.setFont(lookAndFeel.getNumericFontOptions(11.5f * scaleY));
+    g.setFont(lookAndFeel.displayFont(10.5f * scaleY));
     g.drawText("MACRO", juce::Rectangle<float>(12.0f * scaleX, 82.0f * scaleY, sidebarW - 24.0f * scaleX, 15.0f * scaleY),
                juce::Justification::centredLeft, false);
 
-    g.setFont(lookAndFeel.getHeavyFontOptions(22.5f * scaleY));
+    g.setFont(lookAndFeel.displayFont(18.0f * scaleY));
     g.drawFittedText(juce::String(lastMacroVal, 1) + " %",
                      juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(97.0f * scaleY),
                                           juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(27.0f * scaleY)),
                      juce::Justification::centredLeft, 1, 0.80f);
 
-    g.setFont(lookAndFeel.getNumericFontOptions(11.5f * scaleY));
+    g.setFont(lookAndFeel.displayFont(10.5f * scaleY));
     g.drawText("CHARACTER", juce::Rectangle<float>(12.0f * scaleX, 136.0f * scaleY, sidebarW - 24.0f * scaleX, 15.0f * scaleY),
                juce::Justification::centredLeft, false);
 
-    g.setFont(lookAndFeel.getHeavyFontOptions(22.5f * scaleY));
+    g.setFont(lookAndFeel.displayFont(18.0f * scaleY));
     g.drawFittedText(juce::String(kCharacterNames[juce::jlimit(0, 3, lastCharacterIdx)]),
                      juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(151.0f * scaleY),
                                           juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(27.0f * scaleY)),
@@ -558,11 +573,11 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
 
     // Effective Warm / Hard / Comp (after Macro link / unlink).
     g.setColour(pal.textInverted);
-    g.setFont(lookAndFeel.getNumericFontOptions(11.5f * scaleY));
+    g.setFont(lookAndFeel.monoFont(10.5f * scaleY));
     std::ostringstream eff;
     eff << "W " << std::fixed << std::setprecision(0) << lastWarmEff
-        << "%  H " << std::fixed << std::setprecision(0) << lastHardEff
-        << "%  C " << std::fixed << std::setprecision(0) << lastCompEff << "%";
+        << " %  H " << std::fixed << std::setprecision(0) << lastHardEff
+        << " %  C " << std::fixed << std::setprecision(0) << lastCompEff << " %";
     g.drawFittedText(juce::String(eff.str()),
                      juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(186.0f * scaleY),
                                           juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(15.0f * scaleY)),
@@ -579,7 +594,23 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
     g.fillRect(ctrlX + colW - 0.75f, visH, 1.5f, static_cast<float>(getHeight()) - visH);
     g.fillRect(ctrlX + colW * 2.0f - 0.75f, visH, 1.5f, static_cast<float>(getHeight()) - visH);
 
-    // 4. Y2K Solid-band Section Headers (height 18px scaled)
+    // Zone C: serial-connection trace along the visualizer bottom edge,
+    // with a via at each column boundary and a terminal pad at the
+    // output end (right, near the meter).
+    {
+        const float traceY = visH + 2.5f * scaleY;
+        const float viaD = 3.6f * scale;
+        g.setColour(pal.borderLine);
+        g.drawLine(sidebarW + 8.0f * scaleX, traceY, static_cast<float>(getWidth()) - 24.0f * scaleX, traceY, 1.2f * scale);
+        for (const float vx : { sidebarW + 8.0f * scaleX, ctrlX + colW, ctrlX + colW * 2.0f,
+                                static_cast<float>(getWidth()) - 24.0f * scaleX })
+            g.fillEllipse(vx - viaD * 0.5f, traceY - viaD * 0.5f, viaD, viaD);
+        // Terminal pad: signal-limit symbol at the output end.
+        g.drawRect(juce::Rectangle<float>(static_cast<float>(getWidth()) - 18.0f * scaleX, traceY - 2.5f * scaleY,
+                                          10.0f * scaleX, 5.0f * scaleY), 1.2f * scale);
+    }
+
+    // 4. Y2K Section Headers, 45-degree chamfered (same shape as SD-EQ).
     const float bandH = 18.0f * scaleY;
     const float bandY = visH + 3.0f * scaleY + 24.0f * scaleY + 6.0f * scaleY;
     const char* colTitles[3] = { "1. CRUSH", "2. DYNAMICS", "3. SUB & TONE" };
@@ -590,10 +621,10 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
                                                      colW - 8.0f * scaleX,
                                                      bandH);
         g.setColour(pal.headerBandBg);
-        g.fillRect(bandRect);
+        drawChamferedRect(g, bandRect.getX(), bandRect.getY(), bandRect.getWidth(), bandRect.getHeight(), 6.0f * scale);
 
         g.setColour(pal.textInverted);
-        g.setFont(lookAndFeel.getHeavyFontOptions(10.2f * scaleY));
+        g.setFont(lookAndFeel.displayFont(10.5f * scaleY));
         g.drawFittedText(colTitles[i], bandRect.reduced(6.0f * scaleX, 0.0f).toNearestInt(),
                          juce::Justification::centredLeft, 1, 0.80f);
     }
@@ -604,7 +635,7 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
         if (b.isEmpty())
             return;
         const auto card = b.toFloat().reduced(4.0f * scaleX, 12.0f * scaleY);
-        g.setColour(pal.subDecor.withAlpha(0.18f));
+        g.setColour(pal.baseBg);
         g.fillRoundedRectangle(card, 4.0f * scale);
         g.setColour(pal.subDecor);
         g.drawRoundedRectangle(card, 4.0f * scale, 1.0f);
@@ -612,7 +643,7 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
         g.fillRect(card.getX(), card.getY(), card.getWidth(), 3.0f * scaleY);
 
         g.setColour(pal.textDisabled);
-        g.setFont(lookAndFeel.getHeavyFontOptions(8.5f * scaleY));
+        g.setFont(lookAndFeel.displayFont(8.5f * scaleY));
         g.drawText(caption, card.reduced(6.0f * scaleX, 5.0f * scaleY), juce::Justification::topLeft, false);
     };
     drawReadoutCard(lblGr.getBounds(), "LEVELS");
@@ -653,13 +684,6 @@ void SDBlastAudioProcessorEditor::resized()
         comboPreset.setBounds(presetX, stripY, presetW, stripH);
     }
 
-    // Sidebar Theme buttons at bottom
-    const int btnW = juce::roundToInt(64.0f * scaleX);
-    const int btnH = juce::roundToInt(24.0f * scaleY);
-    const int btnY = getHeight() - btnH - juce::roundToInt(12.0f * scaleY);
-    btnThemeToggle.setBounds(juce::roundToInt(12.0f * scaleX), btnY, btnW, btnH);
-    btnColorTheme.setBounds(sidebarW - btnW - juce::roundToInt(12.0f * scaleX), btnY, btnW, btnH);
-
     // Option row: Character / OS / Ceil / SUB / MONO / THICK / AG (with side margins).
     const int optY   = visH + juce::roundToInt(6.0f * scaleY);
     const int optH   = juce::roundToInt(24.0f * scaleY);
@@ -689,7 +713,7 @@ void SDBlastAudioProcessorEditor::resized()
         const int lblH = juce::roundToInt(13.0f * scaleY);
         const int tbH  = juce::jmax(13, juce::roundToInt(14.0f * scaleY));
         const int tbW  = juce::jmax(60, juce::roundToInt(74.0f * scaleX));
-        k.label.setFont(lookAndFeel.getNumericFontOptions(juce::jmax(10.0f, 11.0f * scaleY)));
+        k.label.setFont(lookAndFeel.monoFont(juce::jmax(10.0f, 11.0f * scaleY)));
         k.label.setBounds(cell.removeFromTop(lblH));
         k.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, tbW, tbH);
         k.slider.setBounds(cell);
@@ -791,7 +815,7 @@ void SDBlastAudioProcessorEditor::timerCallback()
         lastCharacterSeen = charNow;
         const int pIdx = audioProcessor.getSavedPresetIndex();
         comboPreset.setSelectedId(pIdx >= 0 ? (pIdx + 1) : 0, juce::dontSendNotification);
-        applyTheme();
+        applyColours();
     }
     else if (macroNow != lastMacroSeen || charNow != lastCharacterSeen)
     {

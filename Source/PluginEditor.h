@@ -7,44 +7,7 @@
 #include <atomic>
 #include <functional>
 
-// SD-Verb と同じパレットを使うテーマ色。メソッド名も SD-Verb / SD-Duck と同じ。
-struct ThemeColors
-{
-    sdblast::ThemeId themeId = sdblast::ThemeId::LightOrange;
-    sdblast::ColorPalette palette = sdblast::getPalette(themeId);
-
-    void setThemeId(sdblast::ThemeId id)
-    {
-        themeId = id;
-        palette = sdblast::getPalette(id);
-    }
-
-    bool isLight() const noexcept { return (static_cast<int>(themeId) & 1) == 0; }
-    bool isCyan() const noexcept  { return (static_cast<int>(themeId) & 2) != 0; }
-
-    juce::Colour bgMain() const       { return palette.baseBg; }
-    juce::Colour bgPanel() const      { return palette.baseBg; }
-    juce::Colour bgCanvas() const     { return palette.baseBg; }
-    juce::Colour bgControl() const    { return palette.baseBg; }
-    juce::Colour bgHover() const      { return palette.subDecor; }
-    juce::Colour borderDark() const   { return palette.textMain; }
-    juce::Colour borderLight() const  { return palette.subDecor; }
-    juce::Colour borderFocus() const  { return palette.mainAccent; }
-    juce::Colour gridLine() const     { return palette.subDecor; }
-    juce::Colour textPrimary() const  { return palette.textMain; }
-    juce::Colour textSecondary() const{ return palette.textMain; }
-    juce::Colour textDisabled() const { return palette.textDisabled; }
-    juce::Colour gridLabel() const    { return palette.textMain; }
-    juce::Colour accent() const       { return palette.mainAccent; }
-    juce::Colour barFill() const      { return palette.mainAccent; }
-    juce::Colour wavePost() const     { return palette.textMain; }
-    juce::Colour wavePostFill() const { return palette.postFill; }
-    juce::Colour grLow() const        { return palette.mainAccent; }
-    juce::Colour grMid() const        { return palette.grMid; }
-    juce::Colour grHigh() const       { return palette.grHigh; }
-    juce::Colour statusWarn() const   { return isLight() ? juce::Colour(0xFFC03222) : juce::Colour(0xFFC94A38); }
-};
-
+// Fixed Light / Orange palette (SD-EQ). There is no theme switch.
 namespace sdblast
 {
 
@@ -72,7 +35,37 @@ public:
             return;
 
         if (onEditStart) onEditStart();
+        setVelocityModeParameters(e.mods.isShiftDown() ? 0.15 : 1.0, 1, 0.0);
+        fineDrag = e.mods.isShiftDown();
         juce::Slider::mouseDown(e);
+    }
+
+    // Shift + drag is a fine adjustment: JUCE has no Shift fine mode for
+    // rotary sliders, so the velocity sensitivity is lowered while Shift
+    // is held and restored when it is released or the drag ends.
+    void mouseDrag(const juce::MouseEvent& e) override
+    {
+        const bool fine = e.mods.isShiftDown();
+        if (fine != fineDrag)
+        {
+            fineDrag = fine;
+            setVelocityModeParameters(fine ? 0.15 : 1.0, 1, 0.0);
+        }
+        juce::Slider::mouseDrag(e);
+    }
+
+    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
+    {
+        if (onEditStart) onEditStart();
+        if (e.mods.isShiftDown())
+        {
+            juce::MouseWheelDetails fineWheel = wheel;
+            fineWheel.deltaX *= 0.2f;
+            fineWheel.deltaY *= 0.2f;
+            juce::Slider::mouseWheelMove(e, fineWheel);
+            return;
+        }
+        juce::Slider::mouseWheelMove(e, wheel);
     }
 
     void mouseDoubleClick(const juce::MouseEvent& e) override
@@ -87,19 +80,18 @@ public:
         juce::Slider::mouseDoubleClick(e);
     }
 
-    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
-    {
-        if (onEditStart) onEditStart();
-        juce::Slider::mouseWheelMove(e, wheel);
-    }
-
     void mouseUp(const juce::MouseEvent& e) override
     {
         if (e.mods.isPopupMenu())
             return;
 
+        setVelocityModeParameters(1.0, 1, 0.0);
+        fineDrag = false;
         juce::Slider::mouseUp(e);
     }
+
+private:
+    bool fineDrag = false;
 };
 
 } // namespace sdblast
@@ -123,7 +115,7 @@ private:
     };
 
     void timerCallback() override;
-    void applyTheme();
+    void applyColours();
     void randomizeCrush();
     void syncLinkedKnobsToMacro();
     void setupKnob(LabeledKnob& knob, const juce::String& paramId, const juce::String& name,
@@ -132,7 +124,6 @@ private:
     void rebuildSidebarDecorPath();
 
     SDBlastAudioProcessor& audioProcessor;
-    ThemeColors currentTheme;
     sdblast::RetroLookAndFeel lookAndFeel;
     sdblast::BlastVisualizer visualizer;
 
@@ -142,10 +133,6 @@ private:
     juce::TextButton btnB { "B" };
     juce::TextButton btnRandomize { "RND" };
     juce::TextButton btnBypass { "BYPASS" };
-
-    // Sidebar theme buttons (bottom of the sidebar)
-    juce::TextButton btnThemeToggle { "LIGHT" };
-    juce::TextButton btnColorTheme { "ORG" };
 
     // Option row (Character / OS / Ceil / SUB / MONO / THICK / AG)
     juce::ComboBox comboCharacter;

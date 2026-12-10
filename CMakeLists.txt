@@ -35,8 +35,8 @@ juce_add_plugin(SD-Blast
 
 juce_add_binary_data(SDBlast_Assets
     SOURCES
-        Resources/Fonts/EncodeSansExpanded-Black.ttf
-        Resources/Fonts/ChakraPetch-SemiBold.ttf
+        Resources/Fonts/Audiowide-Regular.ttf
+        Resources/Fonts/ShareTechMono-Regular.ttf
 )
 
 target_sources(SD-Blast PRIVATE

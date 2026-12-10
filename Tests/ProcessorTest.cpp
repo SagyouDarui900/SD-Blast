@@ -3,7 +3,7 @@
 // 5 kHz, below -90 dBFS, plus Mix 0% with Input Drive +6 dB, which
 // must leave the raw Dry unchanged), safety ceiling (1x and 2x),
 // sub-protect, Auto-Gain accuracy, Macro link / unlink, preset
-// application, bypass, state save/restore (parameters + theme),
+// application, bypass, state save/restore (parameters + preset),
 // non-finite input guard, editor layout and state restore with
 // the editor open.
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -470,7 +470,6 @@ void testStateSaveRestore()
     setParam(proc, "lpf_cutoff", 12000.0f);
     setParam(proc, "oversampling", 2.0f); // 4x
     setParam(proc, "sub_bypass", 120.0f);
-    proc.setSavedThemeId(3); // DarkCyan
     proc.setSavedPresetIndex(9); // Acid Reso
 
     juce::MemoryBlock state;
@@ -488,13 +487,9 @@ void testStateSaveRestore()
     checkNear(getPlain(proc2, "lpf_cutoff"), 12000.0f, 50.0f, "lpf restore");
     checkNear(getPlain(proc2, "oversampling"), 2.0f, 0.01f, "oversampling restore");
     checkNear(getPlain(proc2, "sub_bypass"), 120.0f, 0.5f, "sub bypass restore");
-    CHECK(proc2.getSavedThemeId() == 3);
     CHECK(proc2.getSavedPresetIndex() == 9);
 
-    SDBlastAudioProcessor proc3;
-    CHECK(proc3.getSavedThemeId() == 0); // default LightOrange (SD-Verb)
-
-    std::cout << "  [OK] state save/restore (parameters + theme)\n";
+    std::cout << "  [OK] state save/restore (parameters + preset)\n";
 }
 
 void testNonFiniteInputGuard()
@@ -533,7 +528,6 @@ void testEditorLayoutAndRestore()
     // Prepare a saved state with Macro 60% and an unlinked Warm 12%.
     setParam(proc, "macro", 60.0f);
     setParam(proc, "warm_drive", 12.0f);
-    proc.setSavedThemeId(2); // LightCyan
     juce::MemoryBlock savedState;
     proc.getStateInformation(savedState);
 

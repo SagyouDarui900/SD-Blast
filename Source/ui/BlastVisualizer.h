@@ -114,7 +114,7 @@ public:
         g.setColour(cachedBypassed ? pal.textDisabled : pal.mainAccent);
         g.fillRoundedRectangle(badgeRect, badgeH * 0.5f);
         g.setColour(pal.textInverted);
-        g.setFont(lookAndFeel.getHeavyFontOptions(9.5f));
+        g.setFont(lookAndFeel.displayFont(9.5f));
         g.drawFittedText(cachedBypassed ? "BYPASSED" : "CRUSH & TONE",
                          badgeRect.reduced(6.0f, 0.0f).toNearestInt(),
                          juce::Justification::centred, 1, 0.85f);
@@ -136,6 +136,24 @@ public:
             rebuildCurvePath(curveRect);
         if (tonePathDirty)
             rebuildTonePath(toneRect);
+
+        // Zone D: 45-degree chamfer lines across the visualizer frame
+        // corners, with a 3.0 px via just outside each corner. The marks
+        // sit on the frame, clear of the curves and labels.
+        {
+            const float cx0 = content.getX(), cy0 = content.getY();
+            const float cx1 = content.getRight(), cy1 = content.getBottom();
+            g.setColour(pal.borderLine);
+            auto chamfer = [&](float x0, float y0, float x1, float y1, float vx, float vy)
+            {
+                g.drawLine(x0, y0, x1, y1, 1.0f);
+                g.fillEllipse(vx - 1.5f, vy - 1.5f, 3.0f, 3.0f);
+            };
+            chamfer(cx0 + 7.0f, cy0, cx0, cy0 + 7.0f, cx0 - 3.0f, cy0 - 5.0f);
+            chamfer(cx1 - 7.0f, cy0, cx1, cy0 + 7.0f, cx1 + 3.0f, cy0 - 5.0f);
+            chamfer(cx0 + 7.0f, cy1, cx0, cy1 - 7.0f, cx0 - 3.0f, cy1 + 3.0f);
+            chamfer(cx1 - 7.0f, cy1, cx1, cy1 - 7.0f, cx1 + 3.0f, cy1 + 3.0f);
+        }
 
         const float alphaDim = cachedBypassed ? 0.42f : 1.0f;
 
@@ -162,7 +180,7 @@ public:
             }
 
             g.setColour(pal.textDisabled);
-            g.setFont(lookAndFeel.getNumericFontOptions(9.5f));
+            g.setFont(lookAndFeel.monoFont(9.5f));
             g.drawText("SHAPER", curveRect.reduced(4.0f, 2.0f), juce::Justification::topLeft, false);
             if (std::abs(cachedInputDrive) >= 0.5f)
             {
@@ -191,7 +209,7 @@ public:
             if (cachedSubProt)
             {
                 const float subX = freqToX(cachedSubBypass, plotRect);
-                g.setColour(pal.textMain.withAlpha(0.45f));
+                g.setColour(pal.textDisabled);
                 g.drawVerticalLine(static_cast<int>(subX), plotRect.getY(), plotRect.getBottom());
             }
 
@@ -202,13 +220,13 @@ public:
             g.strokePath(cachedToneStrokePath, juce::PathStrokeType(2.0f));
 
             g.setColour(pal.textDisabled);
-            g.setFont(lookAndFeel.getNumericFontOptions(9.5f));
+            g.setFont(lookAndFeel.monoFont(9.5f));
             g.drawText("TONE / LPF", plotRect.reduced(4.0f, 2.0f), juce::Justification::topLeft, false);
 
             // GR readout (top-right inside plot)
             std::ostringstream ss;
             ss << "GR -" << std::fixed << std::setprecision(1) << smoothGrDb << " dB";
-            g.setFont(lookAndFeel.getNumericFontOptions(10.5f));
+            g.setFont(lookAndFeel.monoFont(10.5f));
             g.setColour(smoothGrDb > 12.0f ? pal.grHigh : (smoothGrDb > 6.0f ? pal.grMid : pal.textMain));
             g.drawText(juce::String(ss.str()), plotRect.reduced(4.0f, 2.0f), juce::Justification::topRight, false);
 
@@ -225,7 +243,7 @@ public:
                     g.fillRect(r.getX() + 1.0f, r.getY() + 1.0f, fillW, r.getHeight() - 2.0f);
                 }
                 g.setColour(pal.textMain);
-                g.setFont(lookAndFeel.getNumericFontOptions(9.0f));
+                g.setFont(lookAndFeel.monoFont(9.0f));
                 g.drawText(tag, r.reduced(4.0f, 0.0f), juce::Justification::centredLeft, false);
             };
 

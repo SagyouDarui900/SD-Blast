@@ -48,10 +48,8 @@ public:
     float consumeHeldInPeakDb() noexcept { return heldInPeakDb.exchange(-100.0f, std::memory_order_relaxed); }
     float consumeHeldOutPeakDb() noexcept { return heldOutPeakDb.exchange(-100.0f, std::memory_order_relaxed); }
 
-    // Theme ID: 0=LightOrange, 1=DarkOrange, 2=LightCyan, 3=DarkCyan
-    // (default LightOrange, like SD-Verb; a restored state overrides it)
-    int getSavedThemeId() const noexcept { return savedThemeId.load(std::memory_order_relaxed); }
-    void setSavedThemeId(int themeId) noexcept { savedThemeId.store(juce::jlimit(0, 3, themeId), std::memory_order_relaxed); }
+    // Fixed Light / Orange palette: no theme is saved. A themeId or
+    // isLightTheme property in an old saved state is ignored on restore.
     int getSavedPresetIndex() const noexcept { return savedPresetIndex.load(std::memory_order_relaxed); }
     void setSavedPresetIndex(int idx) noexcept { savedPresetIndex.store(juce::jlimit(-1, getNumPresets() - 1, idx), std::memory_order_relaxed); }
 
@@ -118,7 +116,6 @@ private:
     std::atomic<float> effectiveHard { 0.0f };
     std::atomic<float> effectiveComp { 25.0f };
 
-    std::atomic<int> savedThemeId { 0 };
     std::atomic<int> savedPresetIndex { 0 };
     std::atomic<uint64_t> stateRestoreCount { 0 };
     std::atomic<float> inPeakDb { -100.0f };
