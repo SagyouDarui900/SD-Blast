@@ -1,0 +1,70 @@
+name: Build SD-Blast VST3
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure CMake
+        run: >
+          cmake -B build -A x64
+          -DCMAKE_BUILD_TYPE=Release
+
+      # Build all targets including the tests. Building only the VST3
+      # target would leave the tests unbuilt and ctest would report
+      # Not Run.
+      - name: Build VST3 and Tests
+        run: cmake --build build --config Release
+
+      - name: Run Tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Prepare Artifact
+        shell: pwsh
+        run: |
+          $vst3Path = "build/SD-Blast_artefacts/Release/VST3/SD-Blast.vst3"
+          if (-not (Test-Path $vst3Path)) {
+            $vst3Path = (Get-ChildItem -Path "build" -Recurse -Filter "SD-Blast.vst3").FullName
+          }
+          New-Item -ItemType Directory -Force -Path "dist/SD-Blast"
+          Copy-Item -Recurse -Force $vst3Path "dist/SD-Blast/"
+          Copy-Item "README.md" "dist/SD-Blast/"
+          Copy-Item "LICENSE" "dist/SD-Blast/"
+          $tag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "latest" }
+          $zipName = "SD-Blast-${tag}-win64-vst3.zip"
+          Compress-Archive -Path "dist/SD-Blast/*" -DestinationPath $zipName
+          echo "ZIP_NAME=$zipName" >> $env:GITHUB_ENV
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SD-Blast-VST3-Windows
+          path: ${{ env.ZIP_NAME }}
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.ZIP_NAME }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

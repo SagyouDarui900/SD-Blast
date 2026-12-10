@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SD-Blast VERSION 0.1.0 LANGUAGES C CXX)
+project(SD-Blast VERSION 0.1.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -8,7 +8,7 @@ enable_testing()
 
 include(FetchContent)
 # Local build reuse: if the JUCE checkout from the SD-Duck build is present,
-# use it instead of cloning again. (Local-only project: no CI, no release.)
+# use it instead of cloning again.
 if(EXISTS "$ENV{HOME}/workspace/_tmp/sd-plugins/sd-duck/build/_deps/juce-src/CMakeLists.txt")
     set(FETCHCONTENT_SOURCE_DIR_JUCE "$ENV{HOME}/workspace/_tmp/sd-plugins/sd-duck/build/_deps/juce-src")
 endif()
