@@ -106,11 +106,24 @@ All parameters support DAW automation and project saving.
 
 ### Installation
 
+#### Installer (recommended)
+
+1. Download `SD-Blast-v0.1.3-win64-setup.exe` from the Releases page on GitHub and run it.
+2. The installer places `SD-Blast.vst3` in the following directory.
+   ```text
+   C:\Program Files\Common Files\VST3\SD-Audio\SD-Blast.vst3
+   ```
+   If Windows SmartScreen shows a warning, select "More info" and then "Run anyway".
+3. Start the DAW and rescan VST3 plugins.
+
+#### ZIP (manual placement)
+
 1. Download `SD-Blast-v0.1.3-win64-vst3.zip` from the Releases page on GitHub.
 2. Extract the zip and place the `SD-Blast.vst3` folder in the following directory.
    ```text
    C:\Program Files\Common Files\VST3\SD-Blast.vst3
    ```
+   Placing it in the `SD-Audio` subfolder (`C:\Program Files\Common Files\VST3\SD-Audio\SD-Blast.vst3`) is also acceptable.
 3. Start the DAW and rescan VST3 plugins.
 
 ### Build
@@ -148,6 +161,8 @@ SD-Blast/
 │   └── workflows/
 │       └── build.yml        # Windows build, tests, and Release attachment
 ├── CMakeLists.txt
+├── installer/
+│   └── SD-Blast.iss         # Windows installer (Inno Setup)
 ├── LICENSE
 ├── README.md                # Japanese
 ├── README.en.md             # English

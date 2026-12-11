@@ -55,16 +55,49 @@ jobs:
           Compress-Archive -Path "dist/SD-Blast/*" -DestinationPath $zipName
           echo "ZIP_NAME=$zipName" >> $env:GITHUB_ENV
 
+      - name: Build Windows Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME -ne "main" -and $env:GITHUB_REF_NAME -ne "master" -and $env:GITHUB_REF_NAME -notmatch '/') {
+            $env:GITHUB_REF_NAME
+          } else {
+            "latest"
+          }
+          $ver = $tag -replace '^v', ''
+          if ($ver -eq "latest") { $ver = "0.0.0" }
+          $vst3Path = "build/SD-Blast_artefacts/Release/VST3/SD-Blast.vst3"
+          if (-not (Test-Path $vst3Path)) {
+            $vst3Path = (Get-ChildItem -Path "build" -Recurse -Directory -Filter "SD-Blast.vst3" | Select-Object -First 1).FullName
+          }
+          $vst3Path = (Resolve-Path $vst3Path).Path
+          $setupBase = "SD-Blast-${tag}-win64-setup"
+          & $iscc `
+            "/DMyAppVersion=$ver" `
+            "/DVst3SourceDir=$vst3Path" `
+            "/DOutputDirPath=$((Get-Location).Path)" `
+            "/DOutputFileBase=$setupBase" `
+            "installer/SD-Blast.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          echo "SETUP_NAME=${setupBase}.exe" >> $env:GITHUB_ENV
+
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: SD-Blast-VST3-Windows
-          path: ${{ env.ZIP_NAME }}
+          path: |
+            ${{ env.ZIP_NAME }}
+            ${{ env.SETUP_NAME }}
 
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ env.ZIP_NAME }}
+          files: |
+            ${{ env.ZIP_NAME }}
+            ${{ env.SETUP_NAME }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

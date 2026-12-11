@@ -106,11 +106,24 @@
 
 ### インストール
 
+#### インストーラー版（推奨）
+
+1. GitHub の Releases ページから `SD-Blast-v0.1.3-win64-setup.exe` をダウンロードして実行します。
+2. インストーラーが `SD-Blast.vst3` を次のディレクトリに配置します。
+   ```text
+   C:\Program Files\Common Files\VST3\SD-Audio\SD-Blast.vst3
+   ```
+   Windows SmartScreen の警告が表示された場合は、「詳細情報」を選択してから「実行」を選択します。
+3. DAW を起動し、VST3 プラグインの再スキャンを実行します。
+
+#### ZIP 版（手動配置）
+
 1. GitHub の Releases ページから `SD-Blast-v0.1.3-win64-vst3.zip` をダウンロードします。
 2. zip を展開し、`SD-Blast.vst3` フォルダを次のディレクトリに配置します。
    ```text
    C:\Program Files\Common Files\VST3\SD-Blast.vst3
    ```
+   `SD-Audio` サブフォルダ（`C:\Program Files\Common Files\VST3\SD-Audio\SD-Blast.vst3`）へ配置してもかまいません。
 3. DAW を起動し、VST3 プラグインの再スキャンを実行します。
 
 ### ビルド手順
@@ -148,6 +161,8 @@ SD-Blast/
 │   └── workflows/
 │       └── build.yml        # Windows ビルド・テスト・Release 添付
 ├── CMakeLists.txt
+├── installer/
+│   └── SD-Blast.iss         # Windows インストーラー (Inno Setup)
 ├── LICENSE
 ├── README.md                # 日本語
 ├── README.en.md             # 英語
