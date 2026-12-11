@@ -7,7 +7,7 @@ A 64-bit VST3 effect plugin with saturation, hard clipping, a resonant low-pass 
 - **Format**: VST3 (64-bit)
 - **Supported OS**: Windows 10 / Windows 11 (x64)
 - **Framework**: JUCE 8 (C++20)
-- **Version**: 0.1.1
+- **Version**: 0.1.3
 - **License**: GNU General Public License v3.0 (GPLv3)
 
 ## Features
@@ -106,7 +106,7 @@ All parameters support DAW automation and project saving.
 
 ### Installation
 
-1. Download `SD-Blast-v0.1.1-win64-vst3.zip` from the Releases page on GitHub.
+1. Download `SD-Blast-v0.1.3-win64-vst3.zip` from the Releases page on GitHub.
 2. Extract the zip and place the `SD-Blast.vst3` folder in the following directory.
    ```text
    C:\Program Files\Common Files\VST3\SD-Blast.vst3

@@ -7,7 +7,7 @@
 - **フォーマット**: VST3 (64-bit)
 - **対応 OS**: Windows 10 / Windows 11 (x64)
 - **フレームワーク**: JUCE 8 (C++20)
-- **バージョン**: 0.1.1
+- **バージョン**: 0.1.3
 - **ライセンス**: GNU General Public License v3.0 (GPLv3)
 
 ## 主な機能
@@ -106,7 +106,7 @@
 
 ### インストール
 
-1. GitHub の Releases ページから `SD-Blast-v0.1.1-win64-vst3.zip` をダウンロードします。
+1. GitHub の Releases ページから `SD-Blast-v0.1.3-win64-vst3.zip` をダウンロードします。
 2. zip を展開し、`SD-Blast.vst3` フォルダを次のディレクトリに配置します。
    ```text
    C:\Program Files\Common Files\VST3\SD-Blast.vst3

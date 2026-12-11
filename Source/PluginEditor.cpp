@@ -30,22 +30,6 @@ void drawChamferedRect(juce::Graphics& g, float x, float y, float w, float h, fl
     g.fillPath(p);
 }
 
-void addHexagonToPath(juce::Path& path, float cx, float cy, float radius)
-{
-    constexpr float kDeg60 = 1.0471975511965977f; // pi / 3 (flat-top hexagon)
-    for (int i = 0; i < 6; ++i)
-    {
-        const float angle = static_cast<float>(i) * kDeg60;
-        const float px = cx + radius * std::cos(angle);
-        const float py = cy + radius * std::sin(angle);
-        if (i == 0)
-            path.startNewSubPath(px, py);
-        else
-            path.lineTo(px, py);
-    }
-    path.closeSubPath();
-}
-
 double parseStandardUnitValue(const juce::String& text)
 {
     return text.trim().getDoubleValue();
@@ -152,6 +136,8 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
     auto pctFormatter = [](double v) { return juce::String(v, 1) + " %"; };
     auto dbFormatter = [](double v)
     {
+        if (std::abs(v) < 0.05)
+            v = 0.0; // avoid "-0.0 dB"
         return juce::String(v >= 0.0 ? "+" : "") + juce::String(v, 1) + " dB";
     };
     auto hzFormatter = [](double v)
@@ -368,106 +354,106 @@ void SDBlastAudioProcessorEditor::applyColours()
 
 void SDBlastAudioProcessorEditor::rebuildSidebarDecorPath()
 {
-    sidebarDecorStrokePath.clear();
-    sidebarDecorFillPath.clear();
-    sidebarDecorSubFillPath.clear();
+    decorDarkFillPath.clear();
+    decorLightFillPath.clear();
+    decorSubFillPath.clear();
+    decorMainStrokePath.clear();
+    decorMidStrokePath.clear();
+    decorAuxStrokePath.clear();
 
-    const float scaleX = static_cast<float>(getWidth()) / static_cast<float>(kBaseWidth);
-    const float scaleY = static_cast<float>(getHeight()) / static_cast<float>(kBaseHeight);
-    const float scale  = juce::jmin(scaleX, scaleY);
+    // Uniform scale only: mixing scaleX/scaleY distorts 45-degree
+    // runs and hexagon proportions. Coordinates below are in
+    // base-resolution (720x500) pixels, multiplied by sc.
+    const float sc = juce::jmin(static_cast<float>(getWidth()) / static_cast<float>(kBaseWidth),
+                                static_cast<float>(getHeight()) / static_cast<float>(kBaseHeight));
+    namespace decor = sdblast::decor;
+    auto S = [sc](float v) { return v * sc; };
 
-    const float sbW = static_cast<float>(getWidth()) * (164.0f / static_cast<float>(kBaseWidth));
-
-    // --- 1. Zone A: upper-right honeycomb + 45-deg parallel lines, with a
-    // diode symbol (triangle + bar) in series on each vertical run and a
-    // rectangular terminal pad at the end of the outer run. The title
-    // text (x = 12..134) stays clear of this zone.
+    // --- Zone A: honeycomb accent + two parallel 45-degree lines with
+    // a diode symbol (triangle + bar) in series on each vertical run
+    // and a terminal pad at the end of the main run. The main line is
+    // 2.0 px, the auxiliary line 1.0 px, spaced 3.5 px apart with
+    // kTan22_5 vertex shifts. The spec tag ends at x = 140; the
+    // nearest diode edge is at x = 150.5, 10.5 px clear of the tag.
     {
-        const float rTop = 13.5f * scale;
-        const float cx1 = sbW - 14.0f * scaleX;
-        const float cy1 = 22.0f * scaleY;
-        addHexagonToPath(sidebarDecorSubFillPath, cx1, cy1, rTop * 0.72f);
-        addHexagonToPath(sidebarDecorStrokePath, cx1, cy1, rTop);
-        addHexagonToPath(sidebarDecorStrokePath, cx1 - rTop * 1.55f, cy1 + rTop * 0.88f, rTop * 0.56f);
+        decor::addHexagon(decorSubFillPath, S(140.0f), S(26.0f), S(10.0f));
+        decor::addHexagon(decorAuxStrokePath, S(140.0f), S(26.0f), S(10.0f));
+        decor::addHexagon(decorAuxStrokePath, S(140.0f), S(26.0f), S(6.0f));
+        decor::addHexagon(decorAuxStrokePath, S(124.0f), S(18.0f), S(5.5f));
 
-        for (int k = 0; k < 2; ++k)
-        {
-            const float off = static_cast<float>(k) * 4.0f * scale;
-            sidebarDecorStrokePath.startNewSubPath(cx1 - 36.0f * scaleX, 6.0f * scaleY + off);
-            sidebarDecorStrokePath.lineTo(sbW - 22.0f * scaleX - off, 6.0f * scaleY + off);
-            sidebarDecorStrokePath.lineTo(sbW - 8.0f * scaleX - off, 20.0f * scaleY + off * 1.6f);
-            sidebarDecorStrokePath.lineTo(sbW - 8.0f * scaleX - off, 125.0f * scaleY);
+        // Main line: horizontal y = 8 (snapEven), 45-degree bend,
+        // vertical x = 157 (snapEven).
+        decorMainStrokePath.startNewSubPath(S(118.0f), decor::snapEven(S(8.0f)));
+        decorMainStrokePath.lineTo(S(149.0f), decor::snapEven(S(8.0f)));
+        decorMainStrokePath.lineTo(decor::snapEven(S(157.0f)), S(16.0f));
+        decorMainStrokePath.lineTo(decor::snapEven(S(157.0f)), S(124.0f));
 
-            // Diode symbol on the vertical run: triangle pointing down,
-            // then a bar across the wire.
-            const float vx = sbW - 8.0f * scaleX - off;
-            const float tw = 6.0f * scale;
-            sidebarDecorStrokePath.startNewSubPath(vx - tw, 38.0f * scaleY);
-            sidebarDecorStrokePath.lineTo(vx + tw, 38.0f * scaleY);
-            sidebarDecorStrokePath.lineTo(vx, 50.0f * scaleY);
-            sidebarDecorStrokePath.closeSubPath();
-            sidebarDecorStrokePath.startNewSubPath(vx - tw, 50.0f * scaleY);
-            sidebarDecorStrokePath.lineTo(vx + tw, 50.0f * scaleY);
-        }
-        // Terminal pad at the end of the outer run.
-        const float px = sbW - 8.0f * scaleX;
-        sidebarDecorStrokePath.addRectangle(px - 6.0f * scale, 118.0f * scaleY, 12.0f * scale, 10.0f * scale);
+        // Auxiliary line, offset 3.5 px inward: horizontal y = 11.5
+        // (snapOdd), bend vertices shifted by kTan22_5 * 3.5 = 1.45,
+        // vertical x = 153.5 (snapOdd).
+        const float shift = decor::kTan22_5 * 3.5f;
+        decorAuxStrokePath.startNewSubPath(S(118.0f), decor::snapOdd(S(11.5f)));
+        decorAuxStrokePath.lineTo(S(149.0f - shift), decor::snapOdd(S(11.5f)));
+        decorAuxStrokePath.lineTo(decor::snapOdd(S(153.5f)), S(16.0f + shift));
+        decorAuxStrokePath.lineTo(decor::snapOdd(S(153.5f)), S(124.0f));
+
+        // Diode symbols on the vertical runs (1.5 px mid stroke).
+        // Main run x = 157, half-width 4.5: x = 152.5..161.5.
+        decorMidStrokePath.startNewSubPath(S(152.5f), S(42.0f));
+        decorMidStrokePath.lineTo(S(161.5f), S(42.0f));
+        decorMidStrokePath.lineTo(S(157.0f), S(54.0f));
+        decorMidStrokePath.closeSubPath();
+        decorMidStrokePath.startNewSubPath(S(152.5f), S(54.0f));
+        decorMidStrokePath.lineTo(S(161.5f), S(54.0f));
+        // Auxiliary run x = 153.5, half-width 3.0: x = 150.5..156.5.
+        decorMidStrokePath.startNewSubPath(S(150.5f), S(64.0f));
+        decorMidStrokePath.lineTo(S(156.5f), S(64.0f));
+        decorMidStrokePath.lineTo(S(153.5f), S(73.0f));
+        decorMidStrokePath.closeSubPath();
+        decorMidStrokePath.startNewSubPath(S(150.5f), S(73.0f));
+        decorMidStrokePath.lineTo(S(156.5f), S(73.0f));
+
+        // Terminal pad at the end of the main run, via at the end of
+        // the auxiliary run.
+        decorAuxStrokePath.addRectangle(S(153.0f), S(118.0f), S(8.0f), S(10.0f));
+        decorLightFillPath.addEllipse(S(153.5f - 1.8f), S(124.0f - 1.8f), S(3.6f), S(3.6f));
     }
 
-    // --- 2. Zone B: dense honeycomb cluster (7 hexagons, y = 278..352,
-    // below the readouts). The centre hexagon is double-lined; the
-    // surrounding hexagons are mostly filled, for the high signal
-    // density of a clipping stage.
-    struct HexSpec { float x; float y; float r; int style; }; // 0: double-stroke, 1: solid white, 2: solid subDecor + stroke
-    const HexSpec cluster[] = {
-        {  72.0f, 300.0f, 22.0f, 0 },
-        { 106.0f, 281.0f, 15.0f, 1 },
-        {  38.0f, 281.0f, 15.0f, 2 },
-        { 106.0f, 319.0f, 15.0f, 1 },
-        {  38.0f, 319.0f, 14.0f, 2 },
-        {  72.0f, 339.0f, 13.0f, 0 },
-        { 130.0f, 300.0f, 12.0f, 1 }
-    };
+    // --- Zone B: dense 7-cell honeycomb rosette (centre 78,302,
+    // R = 13, gap = 2.2, all cells headerBandBg fill with a 1.5 px
+    // textInverted outline), sandwiched by three parallel 45-degree
+    // bracket frames above and below (main 2.0 px + two auxiliary
+    // 1.0 px lines, 3.5 px spacing, kTan22_5 vertex shifts).
+    decor::addRosette7(decorDarkFillPath, decorMidStrokePath,
+                       S(78.0f), S(302.0f), S(13.0f), S(2.2f));
 
-    for (const auto& h : cluster)
-    {
-        const float cx = h.x * scaleX;
-        const float cy = h.y * scaleY;
-        const float r  = h.r * scale;
+    // Top frame: outer run y = 246, inner run y = 260, bends at
+    // x = 44..58 and x = 98..112 (run 14 = rise 14).
+    decor::addBracket(decorMainStrokePath, S(8.0f), S(148.0f),
+                      S(44.0f), S(58.0f), S(98.0f), S(112.0f),
+                      S(246.0f), S(260.0f), 0.0f, false, true);
+    decor::addBracket(decorAuxStrokePath, S(8.0f), S(148.0f),
+                      S(44.0f), S(58.0f), S(98.0f), S(112.0f),
+                      S(246.0f), S(260.0f), S(3.5f), false, false);
+    decor::addBracket(decorAuxStrokePath, S(8.0f), S(148.0f),
+                      S(44.0f), S(58.0f), S(98.0f), S(112.0f),
+                      S(246.0f), S(260.0f), S(7.0f), false, false);
 
-        if (h.style == 1)
-        {
-            addHexagonToPath(sidebarDecorFillPath, cx, cy, r * 0.82f);
-        }
-        else if (h.style == 2)
-        {
-            addHexagonToPath(sidebarDecorSubFillPath, cx, cy, r * 0.78f);
-            addHexagonToPath(sidebarDecorStrokePath, cx, cy, r);
-        }
-        else
-        {
-            addHexagonToPath(sidebarDecorStrokePath, cx, cy, r);
-            addHexagonToPath(sidebarDecorStrokePath, cx, cy, r * 0.68f);
-        }
-    }
+    // Bottom frame: outer run y = 358, inner run y = 344.
+    decor::addBracket(decorMainStrokePath, S(8.0f), S(148.0f),
+                      S(44.0f), S(58.0f), S(98.0f), S(112.0f),
+                      S(358.0f), S(344.0f), 0.0f, true, true);
+    decor::addBracket(decorAuxStrokePath, S(8.0f), S(148.0f),
+                      S(44.0f), S(58.0f), S(98.0f), S(112.0f),
+                      S(358.0f), S(344.0f), S(3.5f), true, false);
+    decor::addBracket(decorAuxStrokePath, S(8.0f), S(148.0f),
+                      S(44.0f), S(58.0f), S(98.0f), S(112.0f),
+                      S(358.0f), S(344.0f), S(7.0f), true, false);
 
-    // --- 3. Three parallel 45-degree bent vector lines (4.0 px offset)
-    // around the lower cluster.
-    for (int k = 0; k < 3; ++k)
-    {
-        const float off = static_cast<float>(k) * 4.0f * scale;
-        sidebarDecorStrokePath.startNewSubPath(0.0f, 246.0f * scaleY + off);
-        sidebarDecorStrokePath.lineTo(28.0f * scaleX - off * 0.5f, 246.0f * scaleY + off);
-        sidebarDecorStrokePath.lineTo(48.0f * scaleX - off * 0.5f, 266.0f * scaleY + off);
-        sidebarDecorStrokePath.lineTo(118.0f * scaleX, 266.0f * scaleY + off);
-        sidebarDecorStrokePath.lineTo(138.0f * scaleX + off * 0.5f, 246.0f * scaleY + off);
-        sidebarDecorStrokePath.lineTo(sbW - 6.0f * scaleX, 246.0f * scaleY + off);
-
-        sidebarDecorStrokePath.startNewSubPath(0.0f, 355.0f * scaleY - off);
-        sidebarDecorStrokePath.lineTo(86.0f * scaleX, 355.0f * scaleY - off);
-        sidebarDecorStrokePath.lineTo(106.0f * scaleX + off * 0.5f, 335.0f * scaleY - off);
-        sidebarDecorStrokePath.lineTo(sbW - 6.0f * scaleX, 335.0f * scaleY - off);
-    }
+    // Corner gussets (double triangle frames) in the pockets at the
+    // left and right ends of the frame group.
+    decor::addGusset(decorAuxStrokePath, S(10.0f), S(232.0f), S(16.0f), 1.0f, -1.0f);
+    decor::addGusset(decorAuxStrokePath, S(154.0f), S(392.0f), S(16.0f), -1.0f, -1.0f);
 }
 
 void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
@@ -494,25 +480,23 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
         g.reduceClipRegion(sidebarRect.toNearestInt());
 
         g.setColour(pal.subDecor);
-        g.fillPath(sidebarDecorSubFillPath);
+        g.fillPath(decorSubFillPath);
+
+        g.setColour(pal.headerBandBg);
+        g.fillPath(decorDarkFillPath);
 
         g.setColour(pal.textInverted);
-        g.fillPath(sidebarDecorFillPath);
-        g.strokePath(sidebarDecorStrokePath, juce::PathStrokeType(juce::jmax(1.1f, 1.35f * scale)));
+        g.fillPath(decorLightFillPath);
+        g.strokePath(decorAuxStrokePath,
+                     juce::PathStrokeType(1.0f * scale, juce::PathStrokeType::mitered, juce::PathStrokeType::butt));
+        g.strokePath(decorMidStrokePath,
+                     juce::PathStrokeType(1.5f * scale, juce::PathStrokeType::mitered, juce::PathStrokeType::butt));
+        g.strokePath(decorMainStrokePath,
+                     juce::PathStrokeType(2.0f * scale, juce::PathStrokeType::mitered, juce::PathStrokeType::butt));
 
-        // 4 vertical circular dot rings at right side of lower cluster
-        const float dotCx = sidebarW - 14.0f * scaleX;
-        const float dotStartY = 264.0f * scaleY;
-        const float dotDia = 6.0f * scale;
-        const float dotStep = 10.5f * scaleY;
-        for (int i = 0; i < 4; ++i)
-        {
-            const float cy = dotStartY + static_cast<float>(i) * dotStep;
-            if (i == 0)
-                g.fillEllipse(dotCx - dotDia * 0.5f, cy - dotDia * 0.5f, dotDia, dotDia);
-            else
-                g.drawEllipse(dotCx - dotDia * 0.5f, cy - dotDia * 0.5f, dotDia, dotDia, 1.4f * scale);
-        }
+        // Stepped fade via array beside the rosette (right side).
+        sdblast::decor::drawFadeVias(g, 152.0f * scale, 272.0f * scale,
+                                     11.0f * scale, scale, pal.textInverted);
     }
 
     // Sidebar boundary (SD-EQ): a textMain line with a mainAccent via
@@ -537,14 +521,15 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
                      juce::Justification::centredLeft, 1, 0.80f);
 
     // Micro spec tag below the title. The tag text is shortened so it
-    // fits at mono 10.5 pt (124.7 px in the 138 px tag).
+    // fits at mono 10.5 pt (124.7 px in the 128 px tag, right edge at
+    // x = 140, which keeps the Zone A diode symbols 10.5 px clear).
     g.setColour(pal.headerBandBg);
-    g.fillRect(12.0f * scaleX, 57.0f * scaleY, sidebarW - 26.0f * scaleX, 13.0f * scaleY);
+    g.fillRect(12.0f * scaleX, 57.0f * scaleY, sidebarW - 36.0f * scaleX, 13.0f * scaleY);
     g.setColour(pal.textInverted);
     g.setFont(lookAndFeel.monoFont(10.5f * scaleY));
     g.drawFittedText("CRUSH // TRACK // VST3",
                      juce::Rectangle<int>(juce::roundToInt(15.0f * scaleX), juce::roundToInt(57.0f * scaleY),
-                                          juce::roundToInt(sidebarW - 32.0f * scaleX), juce::roundToInt(13.0f * scaleY)),
+                                          juce::roundToInt(sidebarW - 42.0f * scaleX), juce::roundToInt(13.0f * scaleY)),
                      juce::Justification::centredLeft, 1, 0.80f);
 
     // Sidebar readouts: MACRO & CHARACTER (label display 10.5 pt,
@@ -598,16 +583,16 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
     // with a via at each column boundary and a terminal pad at the
     // output end (right, near the meter).
     {
-        const float traceY = visH + 2.5f * scaleY;
+        const float traceY = sdblast::decor::snapOdd(visH + 2.5f * scale);
         const float viaD = 3.6f * scale;
         g.setColour(pal.borderLine);
-        g.drawLine(sidebarW + 8.0f * scaleX, traceY, static_cast<float>(getWidth()) - 24.0f * scaleX, traceY, 1.2f * scale);
+        g.drawLine(sidebarW + 8.0f * scaleX, traceY, static_cast<float>(getWidth()) - 24.0f * scaleX, traceY, 1.0f * scale);
         for (const float vx : { sidebarW + 8.0f * scaleX, ctrlX + colW, ctrlX + colW * 2.0f,
                                 static_cast<float>(getWidth()) - 24.0f * scaleX })
             g.fillEllipse(vx - viaD * 0.5f, traceY - viaD * 0.5f, viaD, viaD);
         // Terminal pad: signal-limit symbol at the output end.
         g.drawRect(juce::Rectangle<float>(static_cast<float>(getWidth()) - 18.0f * scaleX, traceY - 2.5f * scaleY,
-                                          10.0f * scaleX, 5.0f * scaleY), 1.2f * scale);
+                                          10.0f * scaleX, 5.0f * scaleY), 1.0f * scale);
     }
 
     // 4. Y2K Section Headers, 45-degree chamfered (same shape as SD-EQ).
@@ -637,10 +622,10 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
         const auto card = b.toFloat().reduced(4.0f * scaleX, 12.0f * scaleY);
         g.setColour(pal.baseBg);
         g.fillRoundedRectangle(card, 4.0f * scale);
-        g.setColour(pal.subDecor);
-        g.drawRoundedRectangle(card, 4.0f * scale, 1.0f);
-        g.setColour(pal.mainAccent);
-        g.fillRect(card.getX(), card.getY(), card.getWidth(), 3.0f * scaleY);
+        // Full borderLine frame, same as the other SD-Series models
+        // (no orange top bar).
+        g.setColour(pal.borderLine);
+        g.drawRoundedRectangle(card, 4.0f * scale, 1.0f * scale);
 
         g.setColour(pal.textDisabled);
         g.setFont(lookAndFeel.displayFont(8.5f * scaleY));
@@ -659,6 +644,7 @@ void SDBlastAudioProcessorEditor::resized()
 
     const float scaleX = static_cast<float>(getWidth()) / static_cast<float>(kBaseWidth);
     const float scaleY = static_cast<float>(getHeight()) / static_cast<float>(kBaseHeight);
+    lookAndFeel.setUiScale(juce::jmin(scaleX, scaleY));
 
     const int sidebarW = juce::roundToInt(164.0f * scaleX);
     const int visH     = juce::roundToInt(static_cast<float>(kVisHeight) * scaleY);
@@ -684,21 +670,25 @@ void SDBlastAudioProcessorEditor::resized()
         comboPreset.setBounds(presetX, stripY, presetW, stripH);
     }
 
-    // Option row: Character / OS / Ceil / SUB / MONO / THICK / AG (with side margins).
+    // Option row: Character / OS / Ceil / SUB / MONO / THICK / AG (with
+    // side margins). Widths are weighted by label length so the Ceil
+    // combo shows "Ceil -0.2" in full (equal 74 px cells truncated it
+    // to "Ceil -..."). Base widths sum to 520 px at scale 1.
     const int optY   = visH + juce::roundToInt(6.0f * scaleY);
     const int optH   = juce::roundToInt(24.0f * scaleY);
     const int optPad = juce::roundToInt(6.0f * scaleX);
     const int optX   = sidebarW + optPad;
-    const int optRowW = getWidth() - sidebarW - 2 * optPad;
     const int optGap = juce::roundToInt(4.0f * scaleX);
-    const int optW   = (optRowW - 6 * optGap) / 7;
-    comboCharacter.setBounds(optX, optY, optW, optH);
-    comboOversampling.setBounds(optX + (optW + optGap), optY, optW, optH);
-    comboSafety.setBounds(optX + 2 * (optW + optGap), optY, optW, optH);
-    btnSubProtect.setBounds(optX + 3 * (optW + optGap), optY, optW, optH);
-    btnLowMono.setBounds(optX + 4 * (optW + optGap), optY, optW, optH);
-    btnThick.setBounds(optX + 5 * (optW + optGap), optY, optW, optH);
-    btnAutoGain.setBounds(optX + 6 * (optW + optGap), optY, optW, optH);
+    const float optWeights[7] = { 84.0f, 72.0f, 108.0f, 56.0f, 64.0f, 72.0f, 64.0f };
+    juce::Component* optComps[7] = { &comboCharacter, &comboOversampling, &comboSafety,
+                                     &btnSubProtect, &btnLowMono, &btnThick, &btnAutoGain };
+    int optCursor = optX;
+    for (int i = 0; i < 7; ++i)
+    {
+        const int w = juce::roundToInt(optWeights[i] * scaleX);
+        optComps[i]->setBounds(optCursor, optY, w, optH);
+        optCursor += w + optGap;
+    }
 
     // Three sections below the option row.
     const int ctrlX   = sidebarW;
@@ -873,7 +863,9 @@ void SDBlastAudioProcessorEditor::timerCallback()
         repaint();
     }
 
-    const float grDbVal = audioProcessor.getGainReductionDb();
+    float grDbVal = audioProcessor.getGainReductionDb();
+    if (std::abs(grDbVal) < 0.05f)
+        grDbVal = 0.0f; // avoid "GR -0.0 dB"
     const float outDb = audioProcessor.getOutPeakDb();
     const int grTenths = static_cast<int>(std::lround(grDbVal * 10.0f));
     const int outTenths = (outDb <= -99.0f) ? -1000 : static_cast<int>(std::lround(outDb * 10.0f));
@@ -890,7 +882,9 @@ void SDBlastAudioProcessorEditor::timerCallback()
         lblGr.setText(juce::String(ss.str()), juce::dontSendNotification);
     }
 
-    const float agDb = audioProcessor.getAutoGainDb();
+    float agDb = audioProcessor.getAutoGainDb();
+    if (std::abs(agDb) < 0.05f)
+        agDb = 0.0f; // avoid "-0.0 dB"
     const int agTenths = static_cast<int>(std::lround(agDb * 10.0f));
     if (agTenths != lastAgTenths || linkMask != lastEffLinkMask)
     {

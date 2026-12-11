@@ -223,12 +223,10 @@ public:
             g.setFont(lookAndFeel.monoFont(9.5f));
             g.drawText("TONE / LPF", plotRect.reduced(4.0f, 2.0f), juce::Justification::topLeft, false);
 
-            // GR readout (top-right inside plot)
-            std::ostringstream ss;
-            ss << "GR -" << std::fixed << std::setprecision(1) << smoothGrDb << " dB";
-            g.setFont(lookAndFeel.monoFont(10.5f));
-            g.setColour(smoothGrDb > 12.0f ? pal.grHigh : (smoothGrDb > 6.0f ? pal.grMid : pal.textMain));
-            g.drawText(juce::String(ss.str()), plotRect.reduced(4.0f, 2.0f), juce::Justification::topRight, false);
+            // No numeric GR readout here: the LEVELS card below the
+            // visualizer already shows GR/OUT values, and the GR mini
+            // bar below keeps the colour-coded level. (The duplicate
+            // top-right "GR -x.x dB" text was removed.)
 
             // Bottom strip inside right pane: IN / OUT / GR compact horizontal bars
             const float thirdW = (meterRect.getWidth() - 8.0f) / 3.0f;
