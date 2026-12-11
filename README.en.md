@@ -1,0 +1,172 @@
+# SD-Blast
+
+[日本語](README.md) | [English](README.en.md)
+
+A 64-bit VST3 effect plugin with saturation, hard clipping, a resonant low-pass filter, and a one-knob compressor. It is intended for use on single tracks and group buses (it contains no multiband maximization processing; use it in series with another plugin for that purpose).
+
+- **Format**: VST3 (64-bit)
+- **Supported OS**: Windows 10 / Windows 11 (x64)
+- **Framework**: JUCE 8 (C++20)
+- **Version**: 0.1.1
+- **License**: GNU General Public License v3.0 (GPLv3)
+
+## Features
+
+- **Four characters with Macro linking**
+  - Selecting a character (`Warm` / `Punch` / `Bright` / `Hard`) and moving the `MACRO` knob moves the `WARM`, `HARD`, and `COMP` parameters toward the target values for that character.
+  - Operating an individual knob releases the link for that item only; operating `MACRO` or `CHARACTER` again restores the link.
+- **Two parallel distortion paths**
+  - Asymmetric tanh saturation (`WARM`) and asymmetric hard clipping with drive-linked gain (`HARD`) are mixed in parallel.
+  - While the summed drive amount is `100%` or less, the dry signal is blended additively; above `100%`, the ratio is normalized.
+- **Sub Protect and Low Mono**
+  - When `SUB` is on, the band below `SUB BYPASS` (`40–200 Hz`) is split with a Linkwitz-Riley 2nd-order crossover, and `HARD` clipping, the LPF, and the compressor are bypassed for that band (when `WARM` is above `0%`, `50%` saturation is applied to the low band).
+  - When `MONO` is on, the low band below `140 Hz` is made monaural.
+- **Auto-Gain and Safety Ceiling**
+  - `AG` (Auto-Gain) corrects the RMS difference between the input and the limiter output (a `400 ms` window, `100 ms` smoothing, a slew limit of `12 dB/s`) within a range of `±12 dB`.
+  - `Ceil -0.2` limits the Wet path output peak to `-0.2 dBFS`.
+- **Oversampling and phase-aligned mixing**
+  - The Wet path uses `1x / 2x / 4x` oversampling (default `2x`).
+  - The Dry path passes through a delay line of an integer latency (`1x`: 0 samples, `2x`: 4 samples, `4x`: 6 samples) and is mixed at the base rate, so no phase shift occurs at intermediate Mix values or at Mix `0%`.
+- **Visualizer and fixed Light / Orange palette**
+  - It shows the input/output transfer curve (`SHAPER`), the frequency response curve (`TONE / LPF`), and the `IN` / `OUT` / `GR` meters.
+  - Draw paths are regenerated only when a parameter changes, and no redraw occurs while silent with no parameter change. The palette is the fixed Light / Orange palette, with no theme switching. The embedded fonts are `Audiowide` and `Share Tech Mono`.
+- **A/B slot comparison**
+  - The `A` / `B` buttons above the visualizer switch between two setting snapshots for comparison. The snapshots are made from the parameter state at the time the editor is opened, and switching sends no automation notification to the host.
+
+## Glossary
+
+- **Saturation**: A nonlinear process that rounds the waveform as the input signal grows, adding harmonic components.
+- **Hard Clipping**: A process that limits the amplitude of a signal above a fixed threshold, producing sharp harmonics and peak suppression.
+- **Linkwitz-Riley crossover**: A filter configuration designed so that the recombined amplitude response is flat when an input signal is split into low and high bands.
+- **Oversampling**: A method that temporarily raises the internal sampling frequency for nonlinear processing (such as distortion) to reduce aliasing.
+- **Auto-Gain**: A function that compares the RMS level before and after processing and cancels the level change automatically, so the two states can be compared by ear.
+
+## Usage
+
+1. Select the base character from the preset menu at the top or the `Character` selector.
+2. Adjust the overall amount of processing with the `MACRO` knob. Linked knobs show `[M]`.
+3. Operating an individual `WARM`, `HARD`, or `COMP` knob releases its link, and the item leaves the knob `[M]` display and the `LINK` display at the bottom right.
+4. To reduce distortion and stereo spread in the low band, turn on `SUB` and `MONO`.
+
+### Screen operations
+
+| Operation | Action |
+| :--- | :--- |
+| Drag / mouse wheel | Change a parameter value |
+| `Shift` + drag | Fine parameter adjustment (0.15x sensitivity) |
+| Double-click | Return a parameter to its default value |
+| `Alt` + click / `Shift` + double-click | Keyboard entry of a numeric value |
+| `A` / `B` buttons | Switch between two setting snapshots for comparison (no automation notification to the host) |
+| `RND` button | Randomize the values of `WARM` / `HARD` / `LPF CUTOFF` / `COMP` |
+| Drag the bottom-right corner of the window | Resize while keeping the aspect ratio (`720:500`) (`540×375` to `1440×1000`) |
+
+## Parameters
+
+All parameters support DAW automation and project saving.
+
+| Parameter ID | Display name | Range / choices | Default | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `character` | Character | `Warm` / `Punch` / `Bright` / `Hard` | `Warm` | Switches the Macro targets, tone shelf, compressor, and distortion character |
+| `macro` | Macro | `0.0 – 100.0 %` | `30.0 %` | Controls the linked `WARM`, `HARD`, and `COMP` values and the pre-drive |
+| `in_drive` | Input Drive | `-24.0 – +24.0 dB` | `0.0 dB` | Input gain of the Wet path |
+| `warm_drive` | Warm | `0.0 – 100.0 %` | `25.0 %` | Soft saturation amount |
+| `hard_drive` | Hard | `0.0 – 100.0 %` | `0.0 %` | Asymmetric hard clipping amount |
+| `lpf_cutoff` | LPF Cutoff | `20 Hz – 20 kHz` | `20 kHz` | Cutoff frequency of the low-pass filter |
+| `lpf_res` | LPF Res | `0.0 – 100.0 %` | `0.0 %` | Resonance (Q value) of the low-pass filter |
+| `comp_amount` | Comp | `0.0 – 100.0 %` | `25.0 %` | Compressor amount that controls ratio, threshold, and attack together |
+| `thick` | Thick | `Off` / `On` | `Off` | Multiplies the compressor ratio by 1.5, lowers the threshold by 6 dB, sets the release to 250 ms, and adds saturation |
+| `sub_protect` | Sub Protect | `Off` / `On` | `On` | Bypasses distortion, the LPF, and the compressor for the band below `Sub Bypass` |
+| `sub_bypass` | Sub Bypass | `40 – 200 Hz` | `90 Hz` | Split frequency of `Sub Protect` |
+| `low_mono` | Low Mono | `Off` / `On` | `Off` | Monaural output below 140 Hz |
+| `oversampling` | Oversampling | `1x` / `2x` / `4x` | `2x` | Oversampling factor of the Wet path |
+| `auto_gain` | Auto-Gain | `Off` / `On` | `On` | Automatic gain correction from the input/output RMS difference (`±12 dB`) |
+| `safety_ceiling` | Safety Ceiling | `Off` / `-0.2 dB` | `-0.2 dB` | Peak limit setting for the Wet output |
+| `mix` | Mix | `0.0 – 100.0 %` | `100.0 %` | Mix ratio of the Dry and Wet signals |
+| `output` | Output | `-24.0 – +12.0 dB` | `0.0 dB` | Final output trim |
+| `bypass` | Bypass | `Off` / `On` | `Off` | Bypass that keeps the latency compensation |
+
+## Factory Presets
+
+| # | Preset name | Character | Main settings |
+| :---: | :--- | :---: | :--- |
+| 1 | `Default` | `Warm` | Macro 30%, Warm 25%, Hard 0%, Comp 25%, Sub Protect On (90 Hz), Mix 100% |
+| 2 | `Warm Glue` | `Warm` | Macro 35%, Warm 25%, Hard 0%, Comp 30%, Sub Protect On (90 Hz), Mix 100% |
+| 3 | `Drum Punch` | `Punch` | Macro 40%, Warm 20%, Hard 10%, Comp 40%, LPF 18 kHz, Sub Protect On (90 Hz) |
+| 4 | `Bass Hard` | `Hard` | Macro 35%, Warm 20%, Hard 30%, Comp 35%, LPF 12 kHz, Mix 80% |
+| 5 | `Pluck Bright` | `Bright` | Macro 30%, Warm 10%, Hard 15%, Comp 25%, Sub Protect On (120 Hz) |
+| 6 | `Gabber Kick` | `Hard` | Macro 90%, Warm 85%, Hard 95%, Comp 75%, In +14 dB, Thick On, AG Off, Sub Off |
+| 7 | `Drum Smash` | `Punch` | Macro 65%, Warm 25%, Hard 20%, Comp 75%, Thick On, AG Off, Mix 45% |
+| 8 | `Snare Snap` | `Punch` | Macro 50%, Warm 15%, Hard 25%, Comp 55%, LPF 18 kHz, Sub Protect On (110 Hz) |
+| 9 | `808 Sub Safe` | `Warm` | Macro 45%, Warm 45%, Hard 10%, Comp 30%, LPF 10 kHz, Low Mono On, Sub 100 Hz |
+| 10 | `Acid Reso` | `Hard` | Macro 60%, Warm 25%, Hard 55%, Comp 40%, LPF 3.2 kHz (Res 55%) |
+| 11 | `Vocal Grit` | `Bright` | Macro 35%, Warm 20%, Hard 10%, Comp 35%, Sub Protect On (120 Hz), Mix 75% |
+| 12 | `Lo-Fi Crush` | `Hard` | Macro 55%, Warm 30%, Hard 50%, Comp 50%, LPF 4.5 kHz (Res 25%), Thick On, Sub Off |
+
+## Installation and Build
+
+### Installation
+
+1. Download `SD-Blast-v0.1.1-win64-vst3.zip` from the Releases page on GitHub.
+2. Extract the zip and place the `SD-Blast.vst3` folder in the following directory.
+   ```text
+   C:\Program Files\Common Files\VST3\SD-Blast.vst3
+   ```
+3. Start the DAW and rescan VST3 plugins.
+
+### Build
+
+Requirements: CMake 3.22 or later, Visual Studio 2022 (Desktop development with C++ workload) or another C++20 compiler (JUCE 8.0.6 is fetched by CMake `FetchContent`).
+
+#### Windows (Visual Studio 2022)
+
+```powershell
+cmake -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release
+```
+
+#### Linux
+
+```sh
+cmake -B build
+cmake --build build -j4
+```
+
+### Tests
+
+```powershell
+ctest --test-dir build -C Release --output-on-failure
+```
+
+- `BlastEngineTest`: DSP core unit tests (no JUCE dependency, 12 items)
+- `ProcessorTest`: processor and editor integration tests (14 items)
+
+## Directory Structure
+
+```text
+SD-Blast/
+├── .github/
+│   └── workflows/
+│       └── build.yml        # Windows build, tests, and Release attachment
+├── CMakeLists.txt
+├── LICENSE
+├── README.md                # Japanese
+├── README.en.md             # English
+├── Resources/
+│   └── Fonts/               # Audiowide, Share Tech Mono (SIL OFL 1.1)
+├── Source/
+│   ├── BlastEngine.h        # DSP core
+│   ├── PluginEditor.*       # GUI editor
+│   ├── PluginProcessor.*    # Audio processor and APVTS
+│   └── ui/
+│       ├── BlastVisualizer.h
+│       └── RetroLookAndFeel.h
+└── Tests/
+    ├── BlastEngineTest.cpp
+    └── ProcessorTest.cpp
+```
+
+## License
+
+- **Source code**: [GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.html) (`LICENSE`)
+- **Embedded fonts** (`Audiowide`, `Share Tech Mono`): SIL Open Font License 1.1 (`Resources/Fonts/Audiowide-OFL.txt`, `Resources/Fonts/ShareTechMono-OFL.txt`)
+- **JUCE 8**: under the [JUCE license terms](https://juce.com/juce-8-licence/)

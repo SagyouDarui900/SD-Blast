@@ -1,11 +1,13 @@
 # SD-Blast
 
+[日本語](README.md) | [English](README.en.md)
+
 サチュレーション、ハードクリッピング、レゾナントローパスフィルタ、および 1 ノブ・コンプレッサーを備えた 64-bit VST3 エフェクトプラグインです。トラック単体およびグループバスでの使用を対象としています（マルチバンド・マキシマイズ処理は含まず、別プラグインとの直列使用を前提としています）。
 
 - **フォーマット**: VST3 (64-bit)
 - **対応 OS**: Windows 10 / Windows 11 (x64)
 - **フレームワーク**: JUCE 8 (C++20)
-- **バージョン**: 0.1.0
+- **バージョン**: 0.1.1
 - **ライセンス**: GNU General Public License v3.0 (GPLv3)
 
 ## 主な機能
@@ -25,9 +27,11 @@
 - **オーバーサンプリングと位相整合ミックス**
   - Wet 経路に `1x / 2x / 4x`（初期値 `2x`）のオーバーサンプリングを適用します。
   - Dry 経路は整数レイテンシ（`1x`: 0 サンプル、`2x`: 4 サンプル、`4x`: 6 サンプル）分だけ遅延線を通して基本レートで混合するため、中間 Mix 値および Mix `0%` で位相ずれが発生しません。
-- **ビジュアライザと 4 テーマ UI**
+- **ビジュアライザと固定 Light / Orange パレット**
   - 入出力トランスファー曲線（`SHAPER`）、周波数応答曲線（`TONE / LPF`）、および `IN` / `OUT` / `GR` メーターを表示します。
-  - 描画パスはパラメータ変更時にのみ再生成し、無音かつパラメータ無変化の状態では再描画を行いません。カラーテーマは `LIGHT / DARK` と `ORG / CYN` の 4 種類を切り替えられます。
+  - 描画パスはパラメータ変更時にのみ再生成し、無音かつパラメータ無変化の状態では再描画を行いません。配色は Light / Orange 固定パレットで、テーマ切替はありません。組み込みフォントは `Audiowide` と `Share Tech Mono` です。
+- **A/B スロット比較**
+  - ビジュアライザ上部の `A` / `B` ボタンで、2 つの設定スナップショットを切り替えて比較します。スナップショットはエディタを開いた時点のパラメータ状態から作られ、切り替えはホストへのオートメーション通知を行いません。
 
 ## 用語説明
 
@@ -49,11 +53,11 @@
 | 操作 | 動作 |
 | :--- | :--- |
 | ドラッグ・マウスホイール | パラメータ値の変更 |
+| `Shift` + ドラッグ | パラメータ値の微調整（感度 0.15 倍） |
 | ダブルクリック | パラメータを初期値へ戻す |
 | `Alt` + クリック / `Shift` + ダブルクリック | 数値のキーボード入力 |
-| `A` / `B` ボタン | 2 つの設定スナップショットを切り替えて比較 |
+| `A` / `B` ボタン | 2 つの設定スナップショットを切り替えて比較（ホストへのオートメーション通知なし） |
 | `RND` ボタン | `WARM` / `HARD` / `LPF CUTOFF` / `COMP` の値をランダムに変更 |
-| `LIGHT` / `DARK`、`ORG` / `CYN` ボタン | カラーテーマの切り替え |
 | ウィンドウ右下隅のドラッグ | アスペクト比（`720:500`）を保持したリサイズ（`540×375` 〜 `1440×1000`） |
 
 ## パラメータ一覧
@@ -65,18 +69,18 @@
 | `character` | Character | `Warm` / `Punch` / `Bright` / `Hard` | `Warm` | Macro 目標値、トーンシェルフ、コンプおよび歪み特性の切り替え |
 | `macro` | Macro | `0.0 〜 100.0 %` | `30.0 %` | 連動中の `WARM`・`HARD`・`COMP` およびプリドライブの制御 |
 | `in_drive` | Input Drive | `-24.0 〜 +24.0 dB` | `0.0 dB` | Wet 経路の入力ゲイン |
-| `warm` | Warm | `0.0 〜 100.0 %` | `15.0 %` | ソフトサチュレーション量 |
-| `hard` | Hard | `0.0 〜 100.0 %` | `0.0 %` | 非対称ハードクリッピング量 |
+| `warm_drive` | Warm | `0.0 〜 100.0 %` | `25.0 %` | ソフトサチュレーション量 |
+| `hard_drive` | Hard | `0.0 〜 100.0 %` | `0.0 %` | 非対称ハードクリッピング量 |
 | `lpf_cutoff` | LPF Cutoff | `20 Hz 〜 20 kHz` | `20 kHz` | ローパスフィルタの遮断周波数 |
 | `lpf_res` | LPF Res | `0.0 〜 100.0 %` | `0.0 %` | ローパスフィルタのレゾナンス（Q 値） |
-| `comp` | Comp | `0.0 〜 100.0 %` | `25.0 %` | レシオ・スレッショルド・アタックを一括制御するコンプレッサー量 |
+| `comp_amount` | Comp | `0.0 〜 100.0 %` | `25.0 %` | レシオ・スレッショルド・アタックを一括制御するコンプレッサー量 |
 | `thick` | Thick | `Off` / `On` | `Off` | コンプのレシオ 1.5 倍、スレッショルド -6 dB、リリース 250 ms 化、および飽和処理の追加 |
 | `sub_protect` | Sub Protect | `Off` / `On` | `On` | `Sub Bypass` 以下の帯域を歪み・LPF・コンプからバイパス |
-| `sub_freq` | Sub Bypass | `40 〜 200 Hz` | `90 Hz` | `Sub Protect` の分割周波数 |
+| `sub_bypass` | Sub Bypass | `40 〜 200 Hz` | `90 Hz` | `Sub Protect` の分割周波数 |
 | `low_mono` | Low Mono | `Off` / `On` | `Off` | 140 Hz 以下のモノラル化 |
 | `oversampling` | Oversampling | `1x` / `2x` / `4x` | `2x` | Wet 経路のオーバーサンプリング倍率 |
 | `auto_gain` | Auto-Gain | `Off` / `On` | `On` | 入出力 RMS 差に基づく自動ゲイン補正（`±12 dB`） |
-| `ceiling` | Safety Ceiling | `Off` / `-0.2 dB` | `-0.2 dB` | Wet 出力のピーク上限設定 |
+| `safety_ceiling` | Safety Ceiling | `Off` / `-0.2 dB` | `-0.2 dB` | Wet 出力のピーク上限設定 |
 | `mix` | Mix | `0.0 〜 100.0 %` | `100.0 %` | Dry 信号と Wet 信号の混合比率 |
 | `output` | Output | `-24.0 〜 +12.0 dB` | `0.0 dB` | 最終出力トリム |
 | `bypass` | Bypass | `Off` / `On` | `Off` | レイテンシ補償を維持したバイパス |
@@ -102,11 +106,12 @@
 
 ### インストール
 
-1. ビルド済みの `SD-Blast.vst3` フォルダを次のディレクトリに配置します。
+1. GitHub の Releases ページから `SD-Blast-v0.1.1-win64-vst3.zip` をダウンロードします。
+2. zip を展開し、`SD-Blast.vst3` フォルダを次のディレクトリに配置します。
    ```text
    C:\Program Files\Common Files\VST3\SD-Blast.vst3
    ```
-2. DAW を起動し、VST3 プラグインの再スキャンを実行します。
+3. DAW を起動し、VST3 プラグインの再スキャンを実行します。
 
 ### ビルド手順
 
@@ -132,17 +137,22 @@ cmake --build build -j4
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-- `BlastEngineTest`: DSP コア単体テスト（JUCE 非依存、11 項目）
+- `BlastEngineTest`: DSP コア単体テスト（JUCE 非依存、12 項目）
 - `ProcessorTest`: プロセッサおよびエディタ統合テスト（14 項目）
 
 ## ディレクトリ構成
 
 ```text
 SD-Blast/
+├── .github/
+│   └── workflows/
+│       └── build.yml        # Windows ビルド・テスト・Release 添付
 ├── CMakeLists.txt
 ├── LICENSE
+├── README.md                # 日本語
+├── README.en.md             # 英語
 ├── Resources/
-│   └── Fonts/               # Encode Sans Expanded, Chakra Petch (SIL OFL 1.1)
+│   └── Fonts/               # Audiowide, Share Tech Mono (SIL OFL 1.1)
 ├── Source/
 │   ├── BlastEngine.h        # DSP コア
 │   ├── PluginEditor.*       # GUI エディタ
@@ -157,6 +167,6 @@ SD-Blast/
 
 ## ライセンス
 
-- **本体ソースコード**: [GNU General Public License v3.0](https://www.google.com/search?q=LICENSE)
-- **組み込みフォント** (`Encode Sans Expanded`, `Chakra Petch`): SIL Open Font License 1.1（`Resources/Fonts/OFL.txt`, `Resources/Fonts/ChakraPetch-OFL.txt`）
-- **JUCE 8**: [JUCE ライセンス条項](https://www.google.com/search?q=https%3A%2F%2Fjuce.com%2Fjuce-8-licence%2F) に準拠
+- **本体ソースコード**: [GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.html)（`LICENSE`）
+- **組み込みフォント** (`Audiowide`, `Share Tech Mono`): SIL Open Font License 1.1（`Resources/Fonts/Audiowide-OFL.txt`, `Resources/Fonts/ShareTechMono-OFL.txt`）
+- **JUCE 8**: [JUCE ライセンス条項](https://juce.com/juce-8-licence/)に準拠
