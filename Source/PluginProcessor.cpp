@@ -46,9 +46,100 @@ SDBlastAudioProcessor::SDBlastAudioProcessor()
       oversampling2x(2, 1, juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true, true),
       oversampling4x(2, 2, juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true, true)
 {
+    // Macro link watch (spec 5.2) in the processor, so host
+    // automation behaves the same with the editor closed.
+    apvts.addParameterListener(paramMacro, this);
+    apvts.addParameterListener(paramCharacter, this);
+    apvts.addParameterListener(paramWarmDrive, this);
+    apvts.addParameterListener(paramHardDrive, this);
+    apvts.addParameterListener(paramCompAmount, this);
 }
 
-SDBlastAudioProcessor::~SDBlastAudioProcessor() = default;
+SDBlastAudioProcessor::~SDBlastAudioProcessor()
+{
+    apvts.removeParameterListener(paramMacro, this);
+    apvts.removeParameterListener(paramCharacter, this);
+    apvts.removeParameterListener(paramWarmDrive, this);
+    apvts.removeParameterListener(paramHardDrive, this);
+    apvts.removeParameterListener(paramCompAmount, this);
+}
+
+void SDBlastAudioProcessor::parameterChanged(const juce::String& parameterID, float)
+{
+    // May be called synchronously on the audio thread (host
+    // automation): only atomic stores here.
+    if (suppressLinkWatch.load(std::memory_order_relaxed) > 0)
+        return;
+    if (parameterID == paramMacro || parameterID == paramCharacter)
+        noteMacroEdit();
+    else
+        noteManualEdit(parameterID);
+    setSavedPresetIndex(-1);
+}
+
+void SDBlastAudioProcessor::applyPresetByIndex(int presetIndex)
+{
+    suppressLinkWatch.fetch_add(1, std::memory_order_relaxed);
+    applyPreset(apvts, presetIndex);
+    suppressLinkWatch.fetch_sub(1, std::memory_order_relaxed);
+    notePresetApplied();
+}
+
+void SDBlastAudioProcessor::writeLinkedParameterValue(const juce::String& paramId, float plainValue)
+{
+    if (auto* param = apvts.getParameter(paramId))
+    {
+        suppressLinkWatch.fetch_add(1, std::memory_order_relaxed);
+        param->beginChangeGesture();
+        param->setValueNotifyingHost(param->convertTo0to1(plainValue));
+        param->endChangeGesture();
+        suppressLinkWatch.fetch_sub(1, std::memory_order_relaxed);
+    }
+}
+
+void SDBlastAudioProcessor::storeAbSlot(int slot)
+{
+    auto state = apvts.copyState();
+    state.setProperty("linkWarm", isWarmLinked(), nullptr);
+    state.setProperty("linkHard", isHardLinked(), nullptr);
+    state.setProperty("linkComp", isCompLinked(), nullptr);
+    if (slot == 0)
+        abSlotA = state;
+    else
+        abSlotB = state;
+    abActiveSlot = juce::jlimit(0, 1, slot);
+}
+
+bool SDBlastAudioProcessor::hasAbSlot(int slot) const noexcept
+{
+    const auto& tree = (slot == 0) ? abSlotA : abSlotB;
+    return tree.isValid() && tree.hasType(apvts.state.getType());
+}
+
+void SDBlastAudioProcessor::recallAbSlot(int slot)
+{
+    const int s = juce::jlimit(0, 1, slot);
+    if (!hasAbSlot(s))
+    {
+        // First click on a never-stored slot: seed it with the
+        // current state and switch to it (SD-Verb behaviour). The
+        // first A/B switch is a no-op sound-wise; edits afterwards
+        // belong to the newly selected slot.
+        storeAbSlot(s);
+        return;
+    }
+    const auto& tree = (s == 0) ? abSlotA : abSlotB;
+    const bool linkW = static_cast<bool>(tree.getProperty("linkWarm", false));
+    const bool linkH = static_cast<bool>(tree.getProperty("linkHard", false));
+    const bool linkC = static_cast<bool>(tree.getProperty("linkComp", false));
+    suppressLinkWatch.fetch_add(1, std::memory_order_relaxed);
+    apvts.replaceState(tree);
+    suppressLinkWatch.fetch_sub(1, std::memory_order_relaxed);
+    linkWarm.store(linkW, std::memory_order_relaxed);
+    linkHard.store(linkH, std::memory_order_relaxed);
+    linkComp.store(linkC, std::memory_order_relaxed);
+    abActiveSlot = s;
+}
 
 juce::AudioProcessorValueTreeState::ParameterLayout SDBlastAudioProcessor::createParameterLayout()
 {
@@ -236,6 +327,10 @@ void SDBlastAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
     oversampling4x.initProcessing(static_cast<size_t>(safeBlockSize));
     oversampling4x.reset();
 
+    osMixSmoothed.reset(sampleRate, 0.010);
+    osOutputGainSmoothed.reset(sampleRate, 0.010);
+    osSmoothersPrimed = false;
+
     const size_t delayCap = static_cast<size_t>(safeBlockSize + 256);
     for (auto& chBuf : dryDelayBuffer)
         chBuf.assign(delayCap, 0.0f);
@@ -393,6 +488,17 @@ void SDBlastAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
         for (auto& chBuf : dryDelayBuffer)
             std::fill(chBuf.begin(), chBuf.end(), 0.0f);
         dryDelayWritePos = 0;
+        // Clear the polyphase IIR state of both oversamplers and the
+        // engine state: the engine now runs at a different rate, so
+        // its filter / envelope / RMS state no longer matches, and
+        // stale oversampler state would bleed into the first samples
+        // after switching back to a previously used factor. The
+        // parameter smoothers snap to the current settings on the
+        // next block (engine reset / osSmoothersPrimed).
+        oversampling2x.reset();
+        oversampling4x.reset();
+        engine.reset();
+        osSmoothersPrimed = false;
     }
 
     if (factor == 1)
@@ -407,14 +513,28 @@ void SDBlastAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     }
     else
     {
-        // Save dry samples into the integer delay line and process wet at 100%
-        // (with 0 dB output trim) inside the oversampler so Mix 0% is
-        // bit-exact with the latency-compensated dry input (spec 4, 9.1).
-        const float mixProportion = std::clamp(settings.mix * 0.01f, 0.0f, 1.0f);
-        const float dryProportion = 1.0f - mixProportion;
-        const float outputGain = std::pow(10.0f, settings.outputDb / 20.0f);
-        settings.mix = 100.0f;
-        settings.outputDb = 0.0f;
+        // Save dry samples into the integer delay line and process
+        // the wet signal inside the oversampler; Mix / Output are
+        // applied here against the delayed dry signal so Mix 0% is
+        // bit-exact with the latency-compensated dry input (spec 4,
+        // 9.1). The engine still receives the real Mix / Output
+        // values (applyMixAndOutput = false) so its smoothers track
+        // them for a later switch back to 1x. Mix / Output here are
+        // smoothed per sample (10 ms) against zipper noise.
+        const float mixTarget = std::clamp(settings.mix * 0.01f, 0.0f, 1.0f);
+        const float outputGainTarget = std::pow(10.0f, settings.outputDb / 20.0f);
+        if (!osSmoothersPrimed)
+        {
+            osMixSmoothed.setCurrentAndTargetValue(mixTarget);
+            osOutputGainSmoothed.setCurrentAndTargetValue(outputGainTarget);
+            osSmoothersPrimed = true;
+        }
+        else
+        {
+            osMixSmoothed.setTargetValue(mixTarget);
+            osOutputGainSmoothed.setTargetValue(outputGainTarget);
+        }
+        settings.applyMixAndOutput = false;
         engine.setSettings(settings);
 
         const int bufLen = static_cast<int>(dryDelayBuffer[0].size());
@@ -462,6 +582,9 @@ void SDBlastAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
             int rp = (startWrite - latency + bufLen) % bufLen;
             for (int i = 0; i < chunk; ++i)
             {
+                const float mixProportion = osMixSmoothed.getNextValue();
+                const float dryProportion = 1.0f - mixProportion;
+                const float outputGain = osOutputGainSmoothed.getNextValue();
                 for (int ch = 0; ch < 2; ++ch)
                 {
                     const float dry = dryDelayBuffer[static_cast<size_t>(ch)][static_cast<size_t>(rp)];
@@ -496,6 +619,9 @@ void SDBlastAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
     state.setProperty("presetIndex", savedPresetIndex.load(std::memory_order_relaxed), nullptr);
+    state.setProperty("linkWarm", isWarmLinked(), nullptr);
+    state.setProperty("linkHard", isHardLinked(), nullptr);
+    state.setProperty("linkComp", isCompLinked(), nullptr);
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
     copyXmlToBinary(*xml, destData);
 }
@@ -514,7 +640,25 @@ void SDBlastAudioProcessor::setStateInformation(const void* data, int sizeInByte
         else
             setSavedPresetIndex(-1);
 
+        // Macro link state. States saved before the link state was
+        // stored have no properties and load with the link OFF.
+        const bool linkW = static_cast<bool>(tree.getProperty("linkWarm", false));
+        const bool linkH = static_cast<bool>(tree.getProperty("linkHard", false));
+        const bool linkC = static_cast<bool>(tree.getProperty("linkComp", false));
+
+        suppressLinkWatch.fetch_add(1, std::memory_order_relaxed);
         apvts.replaceState(tree);
+        suppressLinkWatch.fetch_sub(1, std::memory_order_relaxed);
+        linkWarm.store(linkW, std::memory_order_relaxed);
+        linkHard.store(linkH, std::memory_order_relaxed);
+        linkComp.store(linkC, std::memory_order_relaxed);
+
+        // A/B slots belong to the previous state: reset them (same
+        // as SD-EQ / SD-Tune / SD-Duck).
+        abSlotA = juce::ValueTree();
+        abSlotB = juce::ValueTree();
+        abActiveSlot = 0;
+
         stateRestoreCount.fetch_add(1, std::memory_order_relaxed);
     }
 }

@@ -500,6 +500,38 @@ void testCeilingWithAutoGain()
     CHECK(peakOf(l, r) <= ceilingLin * 1.001f);
     std::cout << "  [OK] safety ceiling holds even with positive Auto-Gain\n";
 }
+void testParameterSmoothing()
+{
+    // A step change of Output (0 dB -> -20 dB) must ramp over
+    // ~10 ms instead of stepping at the block boundary (zipper
+    // noise), and must settle at the new value.
+    sdblast::BlastEngine eng;
+    eng.prepare(kSampleRate, kBlock);
+    auto s = baseSettings();
+    eng.setSettings(s);
+    std::vector<float> l(kBlock, 0.5f), r(kBlock, 0.5f);
+    eng.process(l.data(), r.data(), kBlock);
+    checkNear(l[0], 0.5f, 0.001f, "output 0 dB before step");
+
+    s.outputDb = -20.0f;
+    eng.setSettings(s);
+    std::fill(l.begin(), l.end(), 0.5f);
+    std::fill(r.begin(), r.end(), 0.5f);
+    eng.process(l.data(), r.data(), kBlock);
+    // First sample after the step is still near the old gain...
+    CHECK(l[0] > 0.45f);
+    // ...and the gain falls monotonically through the block.
+    CHECK(l[kBlock - 1] < l[0]);
+    CHECK(l[kBlock - 1] > 0.05f);
+    for (int b = 0; b < 40; ++b)
+    {
+        std::fill(l.begin(), l.end(), 0.5f);
+        std::fill(r.begin(), r.end(), 0.5f);
+        eng.process(l.data(), r.data(), kBlock);
+    }
+    checkNear(l[kBlock - 1], 0.05f, 0.001f, "output settles at -20 dB");
+    std::cout << "  [OK] parameter smoothing (10 ms ramp, no block step)\n";
+}
 } // namespace
 
 int main()
@@ -517,6 +549,7 @@ int main()
     testNonFiniteInput();
     testSmoothLowDriveAndCharacterTone();
     testCeilingWithAutoGain();
+    testParameterSmoothing();
     std::cout << "All BlastEngineTest checks PASSED.\n";
     return 0;
 }

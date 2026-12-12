@@ -37,6 +37,7 @@ public:
         auto& apvts = processor.getAPVTS();
         const float warm       = processor.getEffectiveWarm();
         const float hard       = processor.getEffectiveHard();
+        const float comp       = processor.getEffectiveComp();
         const float macro      = apvts.getRawParameterValue(SDBlastAudioProcessor::paramMacro)->load(std::memory_order_relaxed);
         const float inputDrive = apvts.getRawParameterValue(SDBlastAudioProcessor::paramInputDrive)->load(std::memory_order_relaxed);
         const float lpfCut     = apvts.getRawParameterValue(SDBlastAudioProcessor::paramLpfCutoff)->load(std::memory_order_relaxed);
@@ -59,10 +60,14 @@ public:
             || warm != cachedWarm || hard != cachedHard || macro != cachedMacro
             || inputDrive != cachedInputDrive || character != cachedChar
             || thick != cachedThick || preDriveOn != cachedPreDriveOn;
+        // The Character shelf is only in the audio path while
+        // Warm/Hard or Comp is above zero (BlastEngine gate), so
+        // those values also dirty the tone path.
         const bool toneDirty = !cacheValid
             || lpfCut != cachedLpfCut || lpfRes != cachedLpfRes
             || subBypass != cachedSubBypass || subProt != cachedSubProt
-            || character != cachedChar;
+            || character != cachedChar
+            || warm != cachedWarm || hard != cachedHard || comp != cachedComp;
         const bool metersChanged = bypassed != cachedBypassed
             || (nextIn != smoothInDb && (nextIn <= -100.0f || std::abs(nextIn - smoothInDb) > 0.15f))
             || (nextOut != smoothOutDb && (nextOut <= -100.0f || std::abs(nextOut - smoothOutDb) > 0.15f))
@@ -77,6 +82,7 @@ public:
 
         cachedWarm       = warm;
         cachedHard       = hard;
+        cachedComp       = comp;
         cachedMacro      = macro;
         cachedInputDrive = inputDrive;
         cachedLpfCut     = lpfCut;
@@ -359,7 +365,12 @@ private:
         if (cachedChar == 1)      { charFreq = 2200.0f; charGainDb = 1.5f; }
         else if (cachedChar == 2) { charFreq = 3500.0f; charGainDb = 3.0f; }
         else if (cachedChar == 3) { charFreq = 2500.0f; charGainDb = 2.0f; }
-        if (charGainDb != 0.0f)
+        // Same gate as BlastEngine: the shelf only shapes the audio
+        // while Warm/Hard drive or Comp is above zero, so it is
+        // only drawn then (Warm=0, Hard=0, Comp=0, Bright is flat).
+        const bool shelfActive = charGainDb != 0.0f
+            && ((cachedWarm + cachedHard) > 0.0f || cachedComp > 0.0f);
+        if (shelfActive)
         {
             const double A = std::pow(10.0, static_cast<double>(charGainDb) / 40.0);
             const double w0 = 2.0 * 3.141592653589793 * static_cast<double>(charFreq) / kVisSr;
@@ -390,7 +401,7 @@ private:
             float mag = 1.0f;
             if (!lpfBypass)
                 mag *= lpf.magAt(freq, kVisSr);
-            if (charGainDb != 0.0f)
+            if (shelfActive)
                 mag *= shelf.magAt(freq, kVisSr);
             const float db = 20.0f * std::log10(std::max(1e-4f, mag));
             const float px = plotRect.getX() + (static_cast<float>(i) / static_cast<float>(kPts - 1)) * plotRect.getWidth();
@@ -417,7 +428,7 @@ private:
     bool cacheValid = false;
     bool curvePathDirty = true;
     bool tonePathDirty = true;
-    float cachedWarm = 0.0f, cachedHard = 0.0f, cachedMacro = 0.0f, cachedInputDrive = 0.0f;
+    float cachedWarm = 0.0f, cachedHard = 0.0f, cachedComp = 0.0f, cachedMacro = 0.0f, cachedInputDrive = 0.0f;
     float cachedLpfCut = 20000.0f, cachedLpfRes = 0.0f, cachedSubBypass = 90.0f;
     bool cachedSubProt = true, cachedBypassed = false, cachedThick = false, cachedPreDriveOn = false;
     int cachedChar = 0;

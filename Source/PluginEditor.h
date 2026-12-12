@@ -162,14 +162,8 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachAutoGain;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachBypass;
 
-    // A/B snapshots (ValueTree states taken at editor open).
-    juce::ValueTree stateA;
-    juce::ValueTree stateB;
-
-    // Macro / Character values last seen by the timer. A change seen
-    // here (e.g. host automation) re-links the Macro (spec 5.2).
-    float lastMacroSeen = 30.0f;
-    float lastCharacterSeen = 0.0f;
+    // A/B active slot last shown (slots live in the processor).
+    int lastAbSlot = -1;
     uint64_t lastStateRestoreSeen = 0;
 
     // Sidebar readout cache (updated by the timer, drawn by paint()).

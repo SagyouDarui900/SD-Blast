@@ -589,7 +589,7 @@ void testEditorLayoutAndRestore()
 
     editor.reset();
 
-    std::cout << "  [OK] editor layout (720x560 / 1440x1120) and state restore with open editor\n";
+    std::cout << "  [OK] editor layout (720x500 / 1440x1000) and state restore with open editor\n";
 }
 void testBypassLatencyAndLargeBlock()
 {
@@ -657,6 +657,73 @@ void testBypassLatencyAndLargeBlock()
 
     std::cout << "  [OK] bypass latency alignment and oversized block chunking\n";
 }
+void testLinkWatchAndAbSlots()
+{
+    // Macro change without an editor (host automation) links all
+    // three; a Warm change unlinks only Warm.
+    SDBlastAudioProcessor proc;
+    proc.prepareToPlay(kSampleRate, 512);
+    CHECK(!proc.isWarmLinked() && !proc.isHardLinked() && !proc.isCompLinked());
+    setParam(proc, "macro", 80.0f);
+    CHECK(proc.isWarmLinked() && proc.isHardLinked() && proc.isCompLinked());
+    setParam(proc, "warm_drive", 10.0f);
+    CHECK(!proc.isWarmLinked() && proc.isHardLinked() && proc.isCompLinked());
+
+    // Link state round-trips through get/setStateInformation.
+    juce::MemoryBlock state;
+    proc.getStateInformation(state);
+    SDBlastAudioProcessor proc2;
+    proc2.prepareToPlay(kSampleRate, 512);
+    proc2.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    CHECK(!proc2.isWarmLinked() && proc2.isHardLinked() && proc2.isCompLinked());
+    checkNear(getPlain(proc2, "macro"), 80.0f, 0.1f, "macro restore with link state");
+
+    // Old state without link properties loads with the link OFF.
+    {
+        auto tree = proc.getAPVTS().copyState();
+        tree.removeProperty("linkWarm", nullptr);
+        tree.removeProperty("linkHard", nullptr);
+        tree.removeProperty("linkComp", nullptr);
+        std::unique_ptr<juce::XmlElement> xml(tree.createXml());
+        juce::MemoryBlock oldState;
+        juce::AudioProcessor::copyXmlToBinary(*xml, oldState);
+        SDBlastAudioProcessor proc3;
+        proc3.prepareToPlay(kSampleRate, 512);
+        setParam(proc3, "macro", 50.0f); // linked before restore
+        CHECK(proc3.isWarmLinked());
+        proc3.setStateInformation(oldState.getData(), static_cast<int>(oldState.getSize()));
+        CHECK(!proc3.isWarmLinked() && !proc3.isHardLinked() && !proc3.isCompLinked());
+    }
+
+    // A/B: first switch to B seeds it with the current state;
+    // edits in B do not leak into A, and recalling A restores it.
+    SDBlastAudioProcessor proc4;
+    proc4.prepareToPlay(kSampleRate, 512);
+    setParam(proc4, "warm_drive", 20.0f); // unlinked explicit value
+    CHECK(proc4.getAbActiveSlot() == 0);
+    CHECK(!proc4.hasAbSlot(0) && !proc4.hasAbSlot(1));
+    proc4.storeAbSlot(0);
+    proc4.recallAbSlot(1); // first B click: seed + switch
+    CHECK(proc4.getAbActiveSlot() == 1);
+    checkNear(getPlain(proc4, "warm_drive"), 20.0f, 0.1f, "first B click keeps sound");
+    setParam(proc4, "warm_drive", 70.0f);
+    proc4.storeAbSlot(1);
+    proc4.recallAbSlot(0);
+    CHECK(proc4.getAbActiveSlot() == 0);
+    checkNear(getPlain(proc4, "warm_drive"), 20.0f, 0.1f, "recall A restores warm");
+    proc4.storeAbSlot(0);
+    proc4.recallAbSlot(1);
+    checkNear(getPlain(proc4, "warm_drive"), 70.0f, 0.1f, "recall B restores warm");
+
+    // State restore resets the A/B slots.
+    juce::MemoryBlock state4;
+    proc4.getStateInformation(state4);
+    proc4.setStateInformation(state4.getData(), static_cast<int>(state4.getSize()));
+    CHECK(proc4.getAbActiveSlot() == 0);
+    CHECK(!proc4.hasAbSlot(0) && !proc4.hasAbSlot(1));
+
+    std::cout << "  [OK] processor link watch, link state save/restore, A/B slots\n";
+}
 } // namespace
 
 int main()
@@ -678,6 +745,7 @@ int main()
     testNonFiniteInputGuard();
     testEditorLayoutAndRestore();
     testBypassLatencyAndLargeBlock();
+    testLinkWatchAndAbSlots();
 
     std::cout << "All ProcessorTest checks PASSED.\n";
     return 0;

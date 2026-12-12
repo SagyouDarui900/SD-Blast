@@ -121,6 +121,11 @@ struct BlastSettings
     float mix = 100.0f;         // 0 .. 100 %
     float outputDb = 0.0f;      // -24 .. +12 dB
     bool  macroPreDrive = true; // true when Macro drives crush pre-gain
+    // The oversampling wrapper applies Mix / Output itself (against
+    // the integer-delayed dry signal) and sets this to false. The
+    // engine still tracks the Mix / Output smoothing targets, so
+    // switching back to 1x does not ramp from 100% / 0 dB.
+    bool  applyMixAndOutput = true;
 };
 
 class BlastEngine
@@ -191,8 +196,12 @@ public:
         outSq_ = 0.0f;
         autoGainDb_ = 0.0f;
         smoothedGrDb_ = 0.0f;
-        peakHoldDb_ = -100.0f;
-        inPeakHoldDb_ = -100.0f;
+        // Parameter smoothers (and biquad coefficients) snap to their
+        // targets on the first process() after a reset, so prepare /
+        // un-bypass / factor switches start from the current settings
+        // instead of ramping from stale values. Changes after that
+        // are smoothed per sample (10 ms time constant).
+        smoothersPrimed_ = false;
     }
 
     // In-place stereo processing. left/right must hold numSamples each.
@@ -204,13 +213,16 @@ public:
         if (static_cast<size_t>(numSamples) > dryL_.size())
             return; // caller prepared for a smaller block; never overrun
 
-        const float inGain = std::pow(10.0f, settings_.inputDriveDb / 20.0f);
-        const float outGain = std::pow(10.0f, settings_.outputDb / 20.0f);
-        const float mix = settings_.mix * 0.01f;
-        const float dryMix = 1.0f - mix;
-        const float warmW = settings_.warmDrive * 0.01f;
-        const float hardW = settings_.hardDrive * 0.01f;
-        const float driveSum = warmW + hardW;
+        // Parameter targets for this block. The smoothed values
+        // (sm*_) move toward them per sample with a 10 ms one-pole
+        // time constant, so automation / fast knob moves do not
+        // produce block-boundary steps (zipper noise). Biquad
+        // coefficients are interpolated the same way (see Biquad).
+        const float tInGain = std::pow(10.0f, settings_.inputDriveDb / 20.0f);
+        const float tOutGain = std::pow(10.0f, settings_.outputDb / 20.0f);
+        const float tMix = settings_.mix * 0.01f;
+        const float tWarmW = settings_.warmDrive * 0.01f;
+        const float tHardW = settings_.hardDrive * 0.01f;
         // Macro-linked pre-drive (spec 5.2): 12 dB * (Macro/100)^3
         // into the crush stages only (Macro 100 -> +12 dB, 70 -> +4.1 dB,
         // 30 -> +0.3 dB). The cubic curve keeps low Macro settings
@@ -222,45 +234,57 @@ public:
         // still returns the input unchanged.
         const float macroFrac = settings_.macroPreDrive ? (settings_.macro * 0.01f) : 0.0f;
         const float preDriveDb = 12.0f * macroFrac * macroFrac * macroFrac;
-        const float preDrive = std::pow(10.0f, preDriveDb / 20.0f);
-        const float ceilingLin = (settings_.safetyCeiling == 1)
+        const float tPreDrive = std::pow(10.0f, preDriveDb / 20.0f);
+        const float tCeilingLin = (settings_.safetyCeiling == 1)
             ? std::pow(10.0f, -0.2f / 20.0f) : 10.0f;
+        const float tThick = settings_.thick ? 1.0f : 0.0f;
+        const float tAutoGainMix = settings_.autoGain ? 1.0f : 0.0f;
+        const float tWarmAsymFactor = (settings_.character == 0) ? 0.25f : 0.20f;
+        const float tHardCharGain = (settings_.character == 3) ? 1.2f : 1.0f;
 
         const CompParams cp = compParams(settings_.compAmount, settings_.thick, settings_.character);
-        const float threshLin = std::pow(10.0f, cp.thresholdDb / 20.0f);
+        const float tThreshLin = std::pow(10.0f, cp.thresholdDb / 20.0f);
         const float compRatio = std::max(1.0f, cp.ratio);
-        const float compInvDiff = 1.0f - 1.0f / compRatio;
+        const float tCompInvDiff = 1.0f - 1.0f / compRatio;
 
-        // Precompute waveshaper parameters outside the per-sample loop to avoid
-        // repeated std::tanh(k) calls at oversampled rates.
-        const float warmK = 0.5f + warmW * 4.0f;
-        const float warmTanhK = (warmW > 0.0f) ? fastTanh(warmK) : 1.0f;
-        const float warmInvT = (warmTanhK > 1e-6f) ? (1.0f / warmTanhK) : 1.0f;
-        const float warmAsym = ((settings_.character == 0) ? 0.25f : 0.20f) * warmW;
-
-        const float hardGain = (1.0f + hardW * 2.5f) * ((settings_.character == 3) ? 1.2f : 1.0f);
-        const float hardPos = 1.0f - 0.7f * hardW;
-        const float hardNeg = hardPos * 0.75f;
-
-        auto fastWarm = [&](float x) noexcept -> float
+        const float smoothAlpha = 1.0f - onePoleCoeff(0.010, sampleRate_); // 10 ms
+        if (!smoothersPrimed_)
         {
-            const float u = x + warmAsym * x * std::abs(x);
-            return fastTanh(warmK * u) * warmInvT;
-        };
-        auto fastHard = [&](float x) noexcept -> float
+            smInGain_ = tInGain;
+            smOutGain_ = tOutGain;
+            smMix_ = tMix;
+            smWarmW_ = tWarmW;
+            smHardW_ = tHardW;
+            smPreDrive_ = tPreDrive;
+            smCeilingLin_ = tCeilingLin;
+            smThick_ = tThick;
+            smAutoGainMix_ = tAutoGainMix;
+            smWarmAsymFactor_ = tWarmAsymFactor;
+            smHardCharGain_ = tHardCharGain;
+            smCompAmount_ = settings_.compAmount;
+            smThreshLin_ = tThreshLin;
+            smCompInvDiff_ = tCompInvDiff;
+            compAttackCoeff_ = compAttackCoeffTarget_;
+            compReleaseCoeff_ = compReleaseCoeffTarget_;
+            for (auto& b : subLp_) b.snapCoeffs();
+            for (auto& b : subHp_) b.snapCoeffs();
+            for (auto& b : lpf_) b.snapCoeffs();
+            for (auto& b : charFilter_) b.snapCoeffs();
+            smoothersPrimed_ = true;
+        }
+
+        auto advance = [smoothAlpha](float& value, float target) noexcept
         {
-            return std::clamp(x * hardGain, -hardNeg, hardPos);
+            value += (target - value) * smoothAlpha;
         };
 
-        float agGainLin = settings_.autoGain ? std::pow(10.0f, autoGainDb_ / 20.0f) : 1.0f;
+        float agGainLin = std::pow(10.0f, autoGainDb_ / 20.0f);
         const float agMaxStep = 12.0f * 16.0f / static_cast<float>(sampleRate_);
         const float agSmooth16 = 1.0f - std::pow(autoGainSmoothCoeff_, 16.0f);
-        const bool needDryCopy = (mix < 1.0f);
-        const bool needComp = (compRatio > 1.0f);
+        const bool needDryCopy = settings_.applyMixAndOutput
+            && (tMix < 1.0f || smMix_ < 0.999999f);
 
         float minCompGainThisBlock = 1.0f;
-        float peakThisBlock = 0.0f;
-        float inPeakThisBlock = 0.0f;
 
         for (int n = 0; n < numSamples; ++n)
         {
@@ -276,10 +300,53 @@ public:
                 dryL_[static_cast<size_t>(n)] = inL;
                 dryR_[static_cast<size_t>(n)] = inR;
             }
-            inPeakThisBlock = std::max(inPeakThisBlock, std::max(std::abs(inL), std::abs(inR)));
 
-            float xL = inL * inGain;
-            float xR = inR * inGain;
+            // Advance the parameter smoothers and interpolate the
+            // biquad coefficients toward their targets.
+            advance(smInGain_, tInGain);
+            advance(smOutGain_, tOutGain);
+            advance(smMix_, tMix);
+            advance(smWarmW_, tWarmW);
+            advance(smHardW_, tHardW);
+            advance(smPreDrive_, tPreDrive);
+            advance(smCeilingLin_, tCeilingLin);
+            advance(smThick_, tThick);
+            advance(smAutoGainMix_, tAutoGainMix);
+            advance(smWarmAsymFactor_, tWarmAsymFactor);
+            advance(smHardCharGain_, tHardCharGain);
+            advance(smCompAmount_, settings_.compAmount);
+            advance(smThreshLin_, tThreshLin);
+            advance(smCompInvDiff_, tCompInvDiff);
+            advance(compAttackCoeff_, compAttackCoeffTarget_);
+            advance(compReleaseCoeff_, compReleaseCoeffTarget_);
+            for (auto& b : subLp_) b.lerpCoeffs(smoothAlpha);
+            for (auto& b : subHp_) b.lerpCoeffs(smoothAlpha);
+            for (auto& b : lpf_) b.lerpCoeffs(smoothAlpha);
+            for (auto& b : charFilter_) b.lerpCoeffs(smoothAlpha);
+
+            const float warmW = smWarmW_;
+            const float hardW = smHardW_;
+            const float driveSum = warmW + hardW;
+            const float preDrive = smPreDrive_;
+            const float warmK = 0.5f + warmW * 4.0f;
+            const float warmTanhK = (warmW > 0.0f) ? fastTanh(warmK) : 1.0f;
+            const float warmInvT = (warmTanhK > 1e-6f) ? (1.0f / warmTanhK) : 1.0f;
+            const float warmAsym = smWarmAsymFactor_ * warmW;
+            const float hardGain = (1.0f + hardW * 2.5f) * smHardCharGain_;
+            const float hardPos = 1.0f - 0.7f * hardW;
+            const float hardNeg = hardPos * 0.75f;
+            auto fastWarm = [&](float x) noexcept -> float
+            {
+                const float u = x + warmAsym * x * std::abs(x);
+                return fastTanh(warmK * u) * warmInvT;
+            };
+            auto fastHard = [&](float x) noexcept -> float
+            {
+                return std::clamp(x * hardGain, -hardNeg, hardPos);
+            };
+
+            float xL = inL * smInGain_;
+            float xR = inR * smInGain_;
 
             // Auto-Gain input RMS: the raw (pre-gain) input.
             updateRms(inSq_, 0.5f * (inL * inL + inR * inR));
@@ -335,7 +402,8 @@ public:
             }
 
             // Character tone shaping (Punch / Bright / Hard) on the wet high band.
-            if (!charBypass_ && (driveSum > 0.0f || settings_.compAmount > 0.0f))
+            if ((driveSum > 0.0f || smCompAmount_ > 0.0f)
+                && (!charTargetBypass_ || !charFilter_[0].coeffsNearIdentity()))
             {
                 crushedL = charFilter_[0].process(crushedL);
                 crushedR = charFilter_[1].process(crushedR);
@@ -353,22 +421,25 @@ public:
                 lowR = 0.5f * lowR + 0.5f * fastWarm(lowR * preDrive);
             }
 
-            // Resonant low-pass on the crushed high band.
-            if (!lpfBypass_)
+            // Resonant low-pass on the crushed high band. While the
+            // coefficients are still interpolating back to identity
+            // (cutoff returned to 20 kHz / Res 0) the filter stays in
+            // the path, so engaging / disengaging it has no step.
+            if (!lpfTargetBypass_ || !lpf_[0].coeffsNearIdentity())
             {
                 crushedL = lpf_[0].process(crushedL);
                 crushedR = lpf_[1].process(crushedR);
             }
 
             // Linked compressor on the high band.
-            if (needComp)
+            if (smCompInvDiff_ > 1e-6f || tCompInvDiff > 1e-6f)
             {
                 const float det = std::max(std::abs(crushedL), std::abs(crushedR));
                 const float envCoeff = (det > compEnv_) ? compAttackCoeff_ : compReleaseCoeff_;
                 compEnv_ += (det - compEnv_) * (1.0f - envCoeff);
                 float compTarget = 1.0f;
-                if (compEnv_ > threshLin && compEnv_ > 0.0f)
-                    compTarget = std::pow(threshLin / compEnv_, compInvDiff);
+                if (compEnv_ > smThreshLin_ && compEnv_ > 0.0f)
+                    compTarget = std::pow(smThreshLin_ / compEnv_, smCompInvDiff_);
                 const float compCoeff = (compTarget < compGain_) ? compAttackCoeff_ : compReleaseCoeff_;
                 compGain_ += (compTarget - compGain_) * (1.0f - compCoeff);
                 crushedL *= compGain_;
@@ -381,11 +452,14 @@ public:
                 compEnv_ = 0.0f;
                 compGain_ = 1.0f;
             }
-            if (settings_.thick)
+            if (smThick_ > 1e-6f)
             {
-                // Low-cost polynomial density/warmth boost for Thick mode.
-                crushedL = (crushedL * 1.18f) / (1.0f + 0.18f * std::abs(crushedL));
-                crushedR = (crushedR * 1.18f) / (1.0f + 0.18f * std::abs(crushedR));
+                // Low-cost polynomial density/warmth boost for Thick
+                // mode, crossfaded by the smoothed Thick amount.
+                const float thickL = (crushedL * 1.18f) / (1.0f + 0.18f * std::abs(crushedL));
+                const float thickR = (crushedR * 1.18f) / (1.0f + 0.18f * std::abs(crushedR));
+                crushedL += (thickL - crushedL) * smThick_;
+                crushedR += (thickR - crushedR) * smThick_;
             }
 
             // Recombine, then the safety limiter.
@@ -394,14 +468,14 @@ public:
 
             const float peak = std::max(std::abs(wetL), std::abs(wetR));
             float limTarget = 1.0f;
-            if (settings_.safetyCeiling == 1 && peak > ceilingLin && peak > 0.0f)
-                limTarget = ceilingLin / peak;
+            if (peak > smCeilingLin_ && peak > 0.0f)
+                limTarget = smCeilingLin_ / peak;
             const float limCoeff = (limTarget < limiterGain_) ? limiterAttackCoeff_ : limiterReleaseCoeff_;
             limiterGain_ += (limTarget - limiterGain_) * (1.0f - limCoeff);
             wetL *= limiterGain_;
             wetR *= limiterGain_;
-            wetL = std::clamp(wetL, -ceilingLin, ceilingLin);
-            wetR = std::clamp(wetR, -ceilingLin, ceilingLin);
+            wetL = std::clamp(wetL, -smCeilingLin_, smCeilingLin_);
+            wetR = std::clamp(wetR, -smCeilingLin_, smCeilingLin_);
 
             // Auto-Gain output RMS: post-limiter wet signal, pre-mix.
             // Update gain curve every 16 samples (400 ms RMS window makes 16-sample
@@ -419,49 +493,45 @@ public:
                     lastAutoGainDb_ = autoGainDb_;
                     agGainLin = std::pow(10.0f, autoGainDb_ / 20.0f);
                 }
-                wetL *= agGainLin;
-                wetR *= agGainLin;
             }
-            else
+            if (smAutoGainMix_ > 1e-6f)
+            {
+                // Crossfade the Auto-Gain correction in / out with
+                // the smoothed amount instead of stepping it.
+                const float agApplied = 1.0f + (agGainLin - 1.0f) * smAutoGainMix_;
+                wetL *= agApplied;
+                wetR *= agApplied;
+            }
+            else if (!settings_.autoGain)
             {
                 autoGainDb_ = 0.0f;
                 lastAutoGainDb_ = 0.0f;
+                agGainLin = 1.0f;
             }
 
             // Final wet ceiling guard after Auto-Gain so 1x and 2x/4x share
             // identical ceiling behaviour even when Auto-Gain boosts heavily.
-            if (settings_.safetyCeiling == 1)
-            {
-                wetL = std::clamp(wetL, -ceilingLin, ceilingLin);
-                wetR = std::clamp(wetR, -ceilingLin, ceilingLin);
-            }
+            wetL = std::clamp(wetL, -smCeilingLin_, smCeilingLin_);
+            wetR = std::clamp(wetR, -smCeilingLin_, smCeilingLin_);
 
-            float outL = (needDryCopy ? (dryL_[static_cast<size_t>(n)] * dryMix + wetL * mix) : wetL) * outGain;
-            float outR = (needDryCopy ? (dryR_[static_cast<size_t>(n)] * dryMix + wetR * mix) : wetR) * outGain;
+            const float effMix = settings_.applyMixAndOutput ? smMix_ : 1.0f;
+            const float effOutGain = settings_.applyMixAndOutput ? smOutGain_ : 1.0f;
+            float outL = (needDryCopy ? (dryL_[static_cast<size_t>(n)] * (1.0f - effMix) + wetL * effMix) : wetL) * effOutGain;
+            float outR = (needDryCopy ? (dryR_[static_cast<size_t>(n)] * (1.0f - effMix) + wetR * effMix) : wetR) * effOutGain;
             if (!std::isfinite(outL)) outL = 0.0f;
             if (!std::isfinite(outR)) outR = 0.0f;
 
             left[n] = outL;
             right[n] = outR;
-
-            const float pk = std::max(std::abs(outL), std::abs(outR));
-            if (pk > peakThisBlock)
-                peakThisBlock = pk;
         }
 
         const float maxGrThisBlock = -20.0f * std::log10(std::max(minCompGainThisBlock, 1e-6f));
         smoothedGrDb_ = (maxGrThisBlock > smoothedGrDb_)
             ? maxGrThisBlock
             : smoothedGrDb_ * 0.9f + maxGrThisBlock * 0.1f;
-        const float pkDb = (peakThisBlock > 1e-9f) ? 20.0f * std::log10(peakThisBlock) : -100.0f;
-        peakHoldDb_ = std::max(pkDb, peakHoldDb_ - 0.001f);
-        const float inPkDb = (inPeakThisBlock > 1e-9f) ? 20.0f * std::log10(inPeakThisBlock) : -100.0f;
-        inPeakHoldDb_ = std::max(inPkDb, inPeakHoldDb_ - 0.001f);
     }
 
     float getGainReductionDb() const noexcept { return smoothedGrDb_; }
-    float getPeakDb() const noexcept { return peakHoldDb_; }
-    float getInPeakDb() const noexcept { return inPeakHoldDb_; }
     float getAutoGainDb() const noexcept { return autoGainDb_; }
     double getSampleRate() const noexcept { return sampleRate_; }
 
@@ -502,12 +572,44 @@ public:
     }
 
 private:
+    // Direct-form-II transposed biquad. The set* functions write
+    // target coefficients; the live coefficients interpolate toward
+    // them per sample (lerpCoeffs), so cutoff / shelf changes do
+    // not step. snapCoeffs() jumps straight to the target (used
+    // after prepare / reset and for the fixed 140 Hz mono split).
     struct Biquad
     {
         float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f, a1 = 0.0f, a2 = 0.0f;
+        float tb0 = 1.0f, tb1 = 0.0f, tb2 = 0.0f, ta1 = 0.0f, ta2 = 0.0f;
         float z1 = 0.0f, z2 = 0.0f;
 
         void reset() noexcept { z1 = z2 = 0.0f; }
+
+        void snapCoeffs() noexcept
+        {
+            b0 = tb0; b1 = tb1; b2 = tb2; a1 = ta1; a2 = ta2;
+        }
+
+        void lerpCoeffs(float alpha) noexcept
+        {
+            b0 += (tb0 - b0) * alpha;
+            b1 += (tb1 - b1) * alpha;
+            b2 += (tb2 - b2) * alpha;
+            a1 += (ta1 - a1) * alpha;
+            a2 += (ta2 - a2) * alpha;
+        }
+
+        bool coeffsNearIdentity() const noexcept
+        {
+            return std::abs(b0 - 1.0f) < 1e-6f && std::abs(b1) < 1e-6f
+                && std::abs(b2) < 1e-6f && std::abs(a1) < 1e-6f
+                && std::abs(a2) < 1e-6f;
+        }
+
+        void setIdentity() noexcept
+        {
+            tb0 = 1.0f; tb1 = 0.0f; tb2 = 0.0f; ta1 = 0.0f; ta2 = 0.0f;
+        }
 
         void setLowpass(float freqHz, float q, double sampleRate) noexcept
         {
@@ -515,11 +617,11 @@ private:
             const double alpha = std::sin(w0) / (2.0 * static_cast<double>(q));
             const double cosw = std::cos(w0);
             const double a0 = 1.0 + alpha;
-            b0 = static_cast<float>((1.0 - cosw) / 2.0 / a0);
-            b1 = static_cast<float>((1.0 - cosw) / a0);
-            b2 = b0;
-            a1 = static_cast<float>(-2.0 * cosw / a0);
-            a2 = static_cast<float>((1.0 - alpha) / a0);
+            tb0 = static_cast<float>((1.0 - cosw) / 2.0 / a0);
+            tb1 = static_cast<float>((1.0 - cosw) / a0);
+            tb2 = tb0;
+            ta1 = static_cast<float>(-2.0 * cosw / a0);
+            ta2 = static_cast<float>((1.0 - alpha) / a0);
         }
 
         void setHighpass(float freqHz, float q, double sampleRate) noexcept
@@ -528,11 +630,11 @@ private:
             const double alpha = std::sin(w0) / (2.0 * static_cast<double>(q));
             const double cosw = std::cos(w0);
             const double a0 = 1.0 + alpha;
-            b0 = static_cast<float>((1.0 + cosw) / 2.0 / a0);
-            b1 = static_cast<float>(-(1.0 + cosw) / a0);
-            b2 = b0;
-            a1 = static_cast<float>(-2.0 * cosw / a0);
-            a2 = static_cast<float>((1.0 - alpha) / a0);
+            tb0 = static_cast<float>((1.0 + cosw) / 2.0 / a0);
+            tb1 = static_cast<float>(-(1.0 + cosw) / a0);
+            tb2 = tb0;
+            ta1 = static_cast<float>(-2.0 * cosw / a0);
+            ta2 = static_cast<float>((1.0 - alpha) / a0);
         }
 
         void setHighShelf(float freqHz, float gainDb, double sampleRate) noexcept
@@ -544,11 +646,11 @@ private:
             const double alpha = sinw / 1.4142135623730951; // S = 1 (Q = 1/sqrt(2))
             const double twoSqrtAAlpha = 2.0 * std::sqrt(A) * alpha;
             const double a0 = (A + 1.0) - (A - 1.0) * cosw + twoSqrtAAlpha;
-            b0 = static_cast<float>(A * ((A + 1.0) + (A - 1.0) * cosw + twoSqrtAAlpha) / a0);
-            b1 = static_cast<float>(-2.0 * A * ((A - 1.0) + (A + 1.0) * cosw) / a0);
-            b2 = static_cast<float>(A * ((A + 1.0) + (A - 1.0) * cosw - twoSqrtAAlpha) / a0);
-            a1 = static_cast<float>(2.0 * ((A - 1.0) - (A + 1.0) * cosw) / a0);
-            a2 = static_cast<float>(((A + 1.0) - (A - 1.0) * cosw - twoSqrtAAlpha) / a0);
+            tb0 = static_cast<float>(A * ((A + 1.0) + (A - 1.0) * cosw + twoSqrtAAlpha) / a0);
+            tb1 = static_cast<float>(-2.0 * A * ((A - 1.0) + (A + 1.0) * cosw) / a0);
+            tb2 = static_cast<float>(A * ((A + 1.0) + (A - 1.0) * cosw - twoSqrtAAlpha) / a0);
+            ta1 = static_cast<float>(2.0 * ((A - 1.0) - (A + 1.0) * cosw) / a0);
+            ta2 = static_cast<float>(((A + 1.0) - (A - 1.0) * cosw - twoSqrtAAlpha) / a0);
         }
 
         float process(float x) noexcept
@@ -580,16 +682,24 @@ private:
         {
             subLp_[i].setLowpass(settings_.subBypassHz, 0.70710678f, sr);
             subHp_[i].setHighpass(settings_.subBypassHz, 0.70710678f, sr);
+            // The 140 Hz mono split never changes: snap it.
             monoLp_[i].setLowpass(140.0f, 0.70710678f, sr);
+            monoLp_[i].snapCoeffs();
             monoHp_[i].setHighpass(140.0f, 0.70710678f, sr);
+            monoHp_[i].snapCoeffs();
         }
 
         // Resonant LPF: Q from 0.707 (Res 0%) to ~8 (Res 100%).
         const float res = settings_.lpfRes * 0.01f;
         const float q = 0.70710678f + res * res * 7.3f;
+        lpfTargetBypass_ = (settings_.lpfCutoffHz >= 20000.0f && settings_.lpfRes <= 0.0f);
         for (int i = 0; i < 2; ++i)
-            lpf_[i].setLowpass(settings_.lpfCutoffHz, q, sr);
-        lpfBypass_ = (settings_.lpfCutoffHz >= 20000.0f && settings_.lpfRes <= 0.0f);
+        {
+            if (lpfTargetBypass_)
+                lpf_[i].setIdentity();
+            else
+                lpf_[i].setLowpass(settings_.lpfCutoffHz, q, sr);
+        }
 
         // Character tone shaping: subtle presence / air shelf per mode.
         float charFreq = 3000.0f;
@@ -597,16 +707,18 @@ private:
         if (settings_.character == 1)      { charFreq = 2200.0f; charGainDb = 1.5f; } // Punch
         else if (settings_.character == 2) { charFreq = 3500.0f; charGainDb = 3.0f; } // Bright
         else if (settings_.character == 3) { charFreq = 2500.0f; charGainDb = 2.0f; } // Hard
-        charBypass_ = (charGainDb == 0.0f);
-        if (!charBypass_)
+        charTargetBypass_ = (charGainDb == 0.0f);
+        for (int i = 0; i < 2; ++i)
         {
-            for (int i = 0; i < 2; ++i)
+            if (charTargetBypass_)
+                charFilter_[i].setIdentity();
+            else
                 charFilter_[i].setHighShelf(charFreq, charGainDb, sr);
         }
 
         const CompParams cp = compParams(settings_.compAmount, settings_.thick, settings_.character);
-        compAttackCoeff_ = onePoleCoeff(cp.attackMs * 0.001, sr);
-        compReleaseCoeff_ = onePoleCoeff(cp.releaseMs * 0.001, sr);
+        compAttackCoeffTarget_ = onePoleCoeff(cp.attackMs * 0.001, sr);
+        compReleaseCoeffTarget_ = onePoleCoeff(cp.releaseMs * 0.001, sr);
         limiterAttackCoeff_ = onePoleCoeff(0.00005, sr); // 0.05 ms
         limiterReleaseCoeff_ = onePoleCoeff(0.100, sr);  // 100 ms
         rmsCoeff_ = onePoleCoeff(0.400, sr);             // 400 ms window
@@ -626,11 +738,31 @@ private:
     std::array<Biquad, 4> monoHp_; // matching high-pass pairs at 140 Hz
     std::array<Biquad, 2> lpf_;    // [L, R]
     std::array<Biquad, 2> charFilter_; // [L, R]
-    bool lpfBypass_ = true;
-    bool charBypass_ = true;
+    bool lpfTargetBypass_ = true;
+    bool charTargetBypass_ = true;
+
+    // Smoothed parameter values (10 ms one-pole, advanced per
+    // sample in process(); snapped to target after reset()).
+    bool smoothersPrimed_ = false;
+    float smInGain_ = 1.0f;
+    float smOutGain_ = 1.0f;
+    float smMix_ = 1.0f;
+    float smWarmW_ = 0.0f;
+    float smHardW_ = 0.0f;
+    float smPreDrive_ = 1.0f;
+    float smCeilingLin_ = 10.0f;
+    float smThick_ = 0.0f;
+    float smAutoGainMix_ = 0.0f;
+    float smWarmAsymFactor_ = 0.25f;
+    float smHardCharGain_ = 1.0f;
+    float smCompAmount_ = 0.0f;
+    float smThreshLin_ = 1.0f;
+    float smCompInvDiff_ = 0.0f;
 
     float compAttackCoeff_ = 0.0f;
     float compReleaseCoeff_ = 0.0f;
+    float compAttackCoeffTarget_ = 0.0f;
+    float compReleaseCoeffTarget_ = 0.0f;
     float limiterAttackCoeff_ = 0.0f;
     float limiterReleaseCoeff_ = 0.0f;
     float rmsCoeff_ = 0.0f;
@@ -644,8 +776,6 @@ private:
     float autoGainDb_ = 0.0f;
     float lastAutoGainDb_ = 0.0f;
     float smoothedGrDb_ = 0.0f;
-    float peakHoldDb_ = -100.0f;
-    float inPeakHoldDb_ = -100.0f;
 
     std::vector<float> dryL_;
     std::vector<float> dryR_;

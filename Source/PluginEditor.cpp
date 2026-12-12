@@ -63,47 +63,41 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
         const int idx = comboPreset.getSelectedId() - 1;
         if (idx >= 0)
         {
-            SDBlastAudioProcessor::applyPreset(audioProcessor.getAPVTS(), idx);
-            audioProcessor.notePresetApplied();
+            audioProcessor.applyPresetByIndex(idx);
             audioProcessor.setSavedPresetIndex(idx);
-            auto& apvts = audioProcessor.getAPVTS();
-            lastMacroSeen = apvts.getParameter(SDBlastAudioProcessor::paramMacro)->convertFrom0to1(
-                apvts.getParameter(SDBlastAudioProcessor::paramMacro)->getValue());
-            lastCharacterSeen = apvts.getParameter(SDBlastAudioProcessor::paramCharacter)->convertFrom0to1(
-                apvts.getParameter(SDBlastAudioProcessor::paramCharacter)->getValue());
         }
     };
     addAndMakeVisible(comboPreset);
 
-    stateA = audioProcessor.getAPVTS().copyState();
-    stateB = audioProcessor.getAPVTS().copyState();
-    btnA.onClick = [this]()
+    // A/B slots live in the processor (SD-Verb pattern) and survive
+    // the editor being closed. Only the non-active button switches:
+    // the current state is stored into the active slot first, then
+    // the other slot is recalled. Pressing the active button does
+    // nothing (it used to swap, overwriting the other slot).
+    btnA.setClickingTogglesState(true);
+    btnB.setClickingTogglesState(true);
+    lastAbSlot = audioProcessor.getAbActiveSlot();
+    btnA.setToggleState(lastAbSlot == 0, juce::dontSendNotification);
+    btnB.setToggleState(lastAbSlot == 1, juce::dontSendNotification);
+    auto switchAbSlot = [this](int slot)
     {
-        stateB = audioProcessor.getAPVTS().copyState();
-        audioProcessor.getAPVTS().replaceState(stateA);
-        audioProcessor.notePresetApplied();
+        if (audioProcessor.getAbActiveSlot() == slot)
+        {
+            btnA.setToggleState(slot == 0, juce::dontSendNotification);
+            btnB.setToggleState(slot == 1, juce::dontSendNotification);
+            return;
+        }
+        audioProcessor.storeAbSlot(audioProcessor.getAbActiveSlot());
+        audioProcessor.recallAbSlot(slot);
+        lastAbSlot = audioProcessor.getAbActiveSlot();
+        btnA.setToggleState(lastAbSlot == 0, juce::dontSendNotification);
+        btnB.setToggleState(lastAbSlot == 1, juce::dontSendNotification);
         audioProcessor.setSavedPresetIndex(-1);
         comboPreset.setSelectedId(0, juce::dontSendNotification);
-        auto& apvts = audioProcessor.getAPVTS();
-        lastMacroSeen = apvts.getParameter(SDBlastAudioProcessor::paramMacro)->convertFrom0to1(
-            apvts.getParameter(SDBlastAudioProcessor::paramMacro)->getValue());
-        lastCharacterSeen = apvts.getParameter(SDBlastAudioProcessor::paramCharacter)->convertFrom0to1(
-            apvts.getParameter(SDBlastAudioProcessor::paramCharacter)->getValue());
     };
+    btnA.onClick = [switchAbSlot]() { switchAbSlot(0); };
     addAndMakeVisible(btnA);
-    btnB.onClick = [this]()
-    {
-        stateA = audioProcessor.getAPVTS().copyState();
-        audioProcessor.getAPVTS().replaceState(stateB);
-        audioProcessor.notePresetApplied();
-        audioProcessor.setSavedPresetIndex(-1);
-        comboPreset.setSelectedId(0, juce::dontSendNotification);
-        auto& apvts = audioProcessor.getAPVTS();
-        lastMacroSeen = apvts.getParameter(SDBlastAudioProcessor::paramMacro)->convertFrom0to1(
-            apvts.getParameter(SDBlastAudioProcessor::paramMacro)->getValue());
-        lastCharacterSeen = apvts.getParameter(SDBlastAudioProcessor::paramCharacter)->convertFrom0to1(
-            apvts.getParameter(SDBlastAudioProcessor::paramCharacter)->getValue());
-    };
+    btnB.onClick = [switchAbSlot]() { switchAbSlot(1); };
     addAndMakeVisible(btnB);
 
     btnRandomize.onClick = [this]() { randomizeCrush(); };
@@ -220,14 +214,12 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
     attachBypass = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
         apvts, SDBlastAudioProcessor::paramBypass, btnBypass);
 
-    // Last-seen values for the timer's Macro / Character change watch.
-    lastMacroSeen = apvts.getParameter(SDBlastAudioProcessor::paramMacro)->convertFrom0to1(
-        apvts.getParameter(SDBlastAudioProcessor::paramMacro)->getValue());
-    lastCharacterSeen = apvts.getParameter(SDBlastAudioProcessor::paramCharacter)->convertFrom0to1(
-        apvts.getParameter(SDBlastAudioProcessor::paramCharacter)->getValue());
     lastStateRestoreSeen = audioProcessor.getStateRestoreCount();
-    lastMacroVal = lastMacroSeen;
-    lastCharacterIdx = static_cast<int>(std::round(lastCharacterSeen));
+    lastMacroVal = apvts.getParameter(SDBlastAudioProcessor::paramMacro)->convertFrom0to1(
+        apvts.getParameter(SDBlastAudioProcessor::paramMacro)->getValue());
+    lastCharacterIdx = static_cast<int>(std::round(
+        apvts.getParameter(SDBlastAudioProcessor::paramCharacter)->convertFrom0to1(
+            apvts.getParameter(SDBlastAudioProcessor::paramCharacter)->getValue())));
     lastWarmEff = audioProcessor.getEffectiveWarm();
     lastHardEff = audioProcessor.getEffectiveHard();
     lastCompEff = audioProcessor.getEffectiveComp();
@@ -628,7 +620,7 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
         g.drawRoundedRectangle(card, 4.0f * scale, 1.0f * scale);
 
         g.setColour(pal.textDisabled);
-        g.setFont(lookAndFeel.displayFont(8.5f * scaleY));
+        g.setFont(lookAndFeel.displayFont(juce::jmax(9.5f, 10.0f * scaleY)));
         g.drawText(caption, card.reduced(6.0f * scaleX, 5.0f * scaleY), juce::Justification::topLeft, false);
     };
     drawReadoutCard(lblGr.getBounds(), "LEVELS");
@@ -773,7 +765,7 @@ void SDBlastAudioProcessorEditor::syncLinkedKnobsToMacro()
         {
             const float current = p->convertFrom0to1(p->getValue());
             if (std::abs(current - targetPlain) > 0.05f)
-                p->setValueNotifyingHost(p->convertTo0to1(targetPlain));
+                audioProcessor.writeLinkedParameterValue(id, targetPlain);
         }
     };
 
@@ -789,7 +781,9 @@ void SDBlastAudioProcessorEditor::timerCallback()
 {
     visualizer.sample();
 
-    // Macro / Character changed (e.g. host automation): re-link Macro.
+    // Macro link transitions are handled by the processor's APVTS
+    // listener (host automation included, editor open or closed);
+    // the timer only syncs the display.
     auto& apvts = audioProcessor.getAPVTS();
     const float macroNow = apvts.getParameter(SDBlastAudioProcessor::paramMacro)->convertFrom0to1(
         apvts.getParameter(SDBlastAudioProcessor::paramMacro)->getValue());
@@ -798,22 +792,28 @@ void SDBlastAudioProcessorEditor::timerCallback()
     const uint64_t restoreNow = audioProcessor.getStateRestoreCount();
     if (restoreNow != lastStateRestoreSeen)
     {
-        // State was restored from host/preset while the editor is open;
-        // sync the watched values without re-linking Macro.
         lastStateRestoreSeen = restoreNow;
-        lastMacroSeen = macroNow;
-        lastCharacterSeen = charNow;
-        const int pIdx = audioProcessor.getSavedPresetIndex();
-        comboPreset.setSelectedId(pIdx >= 0 ? (pIdx + 1) : 0, juce::dontSendNotification);
         applyColours();
     }
-    else if (macroNow != lastMacroSeen || charNow != lastCharacterSeen)
+
+    // Preset selector follows the processor (automation / manual
+    // edits mark it Custom there).
     {
-        lastMacroSeen = macroNow;
-        lastCharacterSeen = charNow;
-        audioProcessor.noteMacroEdit();
-        audioProcessor.setSavedPresetIndex(-1);
-        comboPreset.setSelectedId(0, juce::dontSendNotification);
+        const int pIdx = audioProcessor.getSavedPresetIndex();
+        const int desiredId = pIdx >= 0 ? (pIdx + 1) : 0;
+        if (comboPreset.getSelectedId() != desiredId)
+            comboPreset.setSelectedId(desiredId, juce::dontSendNotification);
+    }
+
+    // A/B button highlight follows the processor's active slot.
+    {
+        const int curAb = audioProcessor.getAbActiveSlot();
+        if (curAb != lastAbSlot)
+        {
+            lastAbSlot = curAb;
+            btnA.setToggleState(curAb == 0, juce::dontSendNotification);
+            btnB.setToggleState(curAb == 1, juce::dontSendNotification);
+        }
     }
 
     // Keep linked Warm / Hard / Comp knobs visually synchronized with Macro

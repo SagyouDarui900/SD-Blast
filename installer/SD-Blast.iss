@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.4"
+  #define MyAppVersion "0.1.5"
 #endif
 #ifndef Vst3SourceDir
   #define Vst3SourceDir "..\build\SD-Blast_artefacts\Release\VST3\SD-Blast.vst3"

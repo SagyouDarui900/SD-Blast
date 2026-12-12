@@ -6,7 +6,8 @@
 #include <array>
 #include <atomic>
 
-class SDBlastAudioProcessor : public juce::AudioProcessor
+class SDBlastAudioProcessor : public juce::AudioProcessor,
+                              private juce::AudioProcessorValueTreeState::Listener
 {
 public:
     SDBlastAudioProcessor();
@@ -53,14 +54,44 @@ public:
     int getSavedPresetIndex() const noexcept { return savedPresetIndex.load(std::memory_order_relaxed); }
     void setSavedPresetIndex(int idx) noexcept { savedPresetIndex.store(juce::jlimit(-1, getNumPresets() - 1, idx), std::memory_order_relaxed); }
 
-    // Macro link (spec 5.2). At load the link is OFF for all three, so
-    // the preset values (e.g. Default Comp 25%) are the effective
-    // values. Moving Macro links them (targets from spec 5.1);
-    // dragging an individual Warm/Hard/Comp slider unlinks that one.
-    // Applying a preset unlinks all three (its values are explicit).
+    // Macro link (spec 5.2). The link state is saved in the state
+    // (linkWarm / linkHard / linkComp properties); states saved
+    // before that have no properties and load with the link OFF for
+    // all three, so the stored values (e.g. Default Comp 25%) are
+    // the effective values. Moving Macro or changing Character
+    // links all three (targets from spec 5.1); changing an
+    // individual Warm/Hard/Comp value unlinks that one. Applying a
+    // preset unlinks all three (its values are explicit).
+    //
+    // The change watch lives here (APVTS listener), not in the
+    // editor timer, so host automation links / unlinks the same
+    // way whether the editor is open or closed. The listener only
+    // stores atomics, so it is safe on the audio thread (automation
+    // changes are delivered synchronously from processBlock's
+    // thread). Internal writes (preset apply, A/B recall, state
+    // restore, linked-knob sync) suppress the watch.
     void noteManualEdit(const juce::String& paramId) noexcept;
     void noteMacroEdit() noexcept;
     void notePresetApplied() noexcept;
+    // Applies a factory preset with the link watch suppressed, then
+    // unlinks all three (the preset values are explicit).
+    void applyPresetByIndex(int presetIndex);
+    // Writes a linked Warm/Hard/Comp parameter to its Macro target
+    // (editor display sync) with the link watch suppressed and a
+    // change gesture around the host notification.
+    void writeLinkedParameterValue(const juce::String& paramId, float plainValue);
+
+    // A/B slots (SD-Verb pattern): full APVTS snapshots plus the
+    // Macro link state, held by the processor so they survive the
+    // editor being closed and reopened. recallAbSlot on a
+    // never-stored slot seeds it with the current state and
+    // switches to it (first click is a no-op sound-wise). Slots are
+    // not part of the saved state and are reset by
+    // setStateInformation (same as SD-EQ / SD-Tune / SD-Duck).
+    void storeAbSlot(int slot);
+    void recallAbSlot(int slot);
+    int getAbActiveSlot() const noexcept { return abActiveSlot; }
+    bool hasAbSlot(int slot) const noexcept;
     float getEffectiveWarm() const noexcept { return effectiveWarm.load(std::memory_order_relaxed); }
     float getEffectiveHard() const noexcept { return effectiveHard.load(std::memory_order_relaxed); }
     float getEffectiveComp() const noexcept { return effectiveComp.load(std::memory_order_relaxed); }
@@ -96,6 +127,7 @@ public:
 
 private:
     juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+    void parameterChanged(const juce::String& parameterID, float newValue) override;
 
     juce::AudioProcessorValueTreeState apvts;
     sdblast::BlastEngine engine;
@@ -108,6 +140,23 @@ private:
     int dryDelayWritePos = 0;
     int preparedBlockSize = 512;
     int currentFactor = 1; // 1, 2 or 4
+
+    // Mix / Output smoothing for the oversampling path, where the
+    // wrapper (not the engine) applies them against the delayed
+    // dry signal. 10 ms linear ramp, snapped on prepare and on
+    // oversampling factor switches.
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> osMixSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> osOutputGainSmoothed;
+    bool osSmoothersPrimed = false;
+
+    // > 0 while an internal parameter write (preset apply, A/B
+    // recall, state restore, linked-knob sync) is in progress; the
+    // APVTS listener ignores changes then.
+    std::atomic<int> suppressLinkWatch { 0 };
+
+    juce::ValueTree abSlotA;
+    juce::ValueTree abSlotB;
+    int abActiveSlot = 0;
 
     std::atomic<bool> linkWarm { false };
     std::atomic<bool> linkHard { false };

@@ -216,7 +216,8 @@ public:
 
     juce::Font getComboBoxFont(juce::ComboBox& box) override
     {
-        return monoFont(juce::jmax(10.0f, static_cast<float>(box.getHeight()) * 0.60f));
+        return monoFont(juce::jlimit(10.0f, 14.0f * uiScale,
+                                     static_cast<float>(box.getHeight()) * 0.68f));
     }
 
     juce::Font getPopupMenuFont() override
@@ -299,7 +300,7 @@ public:
     {
         const auto& p = palette();
         const bool on = b.getToggleState();
-        g.setColour(!b.isEnabled() ? p.borderLine : on ? p.textInverted : p.textMain);
+        g.setColour(!b.isEnabled() ? p.textDisabled : on ? p.textInverted : p.textMain);
         // Cap the font size so tall buttons do not get oversized text
         // that then truncates with "...".
         const float fs = juce::jlimit(10.0f, 14.0f * uiScale,
