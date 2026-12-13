@@ -194,35 +194,55 @@ public:
     // buttons do not get oversized text or corner radii.
     void setUiScale(float s) noexcept { uiScale = juce::jmax(0.1f, s); }
 
+    // Font heights passed to displayFont()/monoFont() are base
+    // sizes (720x500 editor); the UI scale is applied here, same as
+    // SD-Tune after its BUG-2 fix. Sizes derived from real pixel
+    // geometry (component heights, cache render scales) must use
+    // the *Physical getters instead, or the scale would apply twice.
     juce::Font displayFont(float height) const
     {
-        return juce::Font(juce::FontOptions(displayTypeface).withHeight(height));
+        return juce::Font(juce::FontOptions(displayTypeface).withHeight(height * uiScale));
     }
 
     juce::Font monoFont(float height) const
     {
-        return juce::Font(juce::FontOptions(monoTypeface).withHeight(height));
+        return juce::Font(juce::FontOptions(monoTypeface).withHeight(height * uiScale));
+    }
+
+    // Physical-pixel getters: the height is already in device
+    // pixels, so no UI scale is applied.
+    juce::Font displayFontPhysical(float heightPx) const
+    {
+        return juce::Font(juce::FontOptions(displayTypeface).withHeight(heightPx));
+    }
+
+    juce::Font monoFontPhysical(float heightPx) const
+    {
+        return juce::Font(juce::FontOptions(monoTypeface).withHeight(heightPx));
     }
 
     juce::Font getLabelFont(juce::Label& label) override
     {
         if (dynamic_cast<juce::Slider*>(label.getParentComponent()) != nullptr)
         {
+            // Label height is physical pixels: physical getter.
             const float h = juce::jmax(12.5f, static_cast<float>(label.getHeight()) * 0.85f);
-            return monoFont(h);
+            return monoFontPhysical(h);
         }
         return juce::LookAndFeel_V4::getLabelFont(label);
     }
 
     juce::Font getComboBoxFont(juce::ComboBox& box) override
     {
-        return monoFont(juce::jlimit(10.0f, 14.0f * uiScale,
-                                     static_cast<float>(box.getHeight()) * 0.68f));
+        // Box height is physical pixels: physical getter (the cap
+        // is scaled explicitly).
+        return monoFontPhysical(juce::jlimit(10.0f, 14.0f * uiScale,
+                                             static_cast<float>(box.getHeight()) * 0.68f));
     }
 
     juce::Font getPopupMenuFont() override
     {
-        return monoFont(13.0f);
+        return monoFontPhysical(juce::jmax(11.0f, 13.0f * uiScale));
     }
 
     void drawRotarySlider(juce::Graphics& g, int x, int y, int w, int h,
@@ -241,12 +261,38 @@ public:
         const float dotR = std::min(r + 4.8f * unit, std::min(w, h) * 0.5f - 2.5f * unit);
         const float dotRad = 1.5f * unit;
 
+        // Bipolar knobs (property "bipolar", e.g. INPUT DRIVE
+        // -24..+24 dB) light the dots and the value arc from the
+        // centre angle instead of the left end, same as SD-Tune /
+        // SD-Duck. The centre is the "bipolarCenter" property
+        // (normalised position of the zero value, default 0.5), so
+        // asymmetric ranges (OUTPUT -24..+12 dB, zero at 24/36)
+        // centre on 0 dB rather than on the middle of the sweep.
+        const bool isBipolar = static_cast<bool>(s.getProperties().getWithDefault("bipolar", false));
+        const float bipolarCenter = juce::jlimit(0.0f, 1.0f,
+            static_cast<float>(static_cast<double>(s.getProperties().getWithDefault("bipolarCenter", 0.5))));
+        const float midAngle = startAngle + bipolarCenter * (endAngle - startAngle);
+
         for (int i = 0; i < 9; ++i)
         {
-            const float da = startAngle + (endAngle - startAngle) * (i / 8.0f) - juce::MathConstants<float>::halfPi;
+            const float t = i / 8.0f;
+            const float da = startAngle + (endAngle - startAngle) * t - juce::MathConstants<float>::halfPi;
             const float dx = cx + std::cos(da) * dotR;
             const float dy = cy + std::sin(da) * dotR;
-            g.setColour(enabled && da <= (ang - juce::MathConstants<float>::halfPi + 0.01f) ? p.mainAccent : p.borderLine);
+
+            bool reached = false;
+            if (isBipolar)
+            {
+                const float lo = std::min(bipolarCenter, sliderPos) - 0.01f;
+                const float hi = std::max(bipolarCenter, sliderPos) + 0.01f;
+                reached = (t >= lo && t <= hi);
+            }
+            else
+            {
+                reached = da <= (ang - juce::MathConstants<float>::halfPi + 0.01f);
+            }
+
+            g.setColour(enabled && reached ? p.mainAccent : p.borderLine);
             g.fillEllipse(dx - dotRad, dy - dotRad, dotRad * 2.0f, dotRad * 2.0f);
         }
 
@@ -255,7 +301,17 @@ public:
         g.setColour(p.borderLine);
         g.strokePath(bgArc, juce::PathStrokeType(2.8f * unit, juce::PathStrokeType::mitered, juce::PathStrokeType::butt));
 
-        if (enabled && sliderPos > 0.005f)
+        if (isBipolar)
+        {
+            if (enabled && std::abs(sliderPos - bipolarCenter) > 0.005f)
+            {
+                valArc.addCentredArc(cx, cy, r, r, 0.0f,
+                                     std::min(midAngle, ang), std::max(midAngle, ang), true);
+                g.setColour(p.mainAccent);
+                g.strokePath(valArc, juce::PathStrokeType(2.8f * unit, juce::PathStrokeType::mitered, juce::PathStrokeType::butt));
+            }
+        }
+        else if (enabled && sliderPos > 0.005f)
         {
             valArc.addCentredArc(cx, cy, r, r, 0.0f, startAngle, ang, true);
             g.setColour(p.mainAccent);
@@ -302,10 +358,11 @@ public:
         const bool on = b.getToggleState();
         g.setColour(!b.isEnabled() ? p.textDisabled : on ? p.textInverted : p.textMain);
         // Cap the font size so tall buttons do not get oversized text
-        // that then truncates with "...".
+        // that then truncates with "...". The size derives from the
+        // button height (physical pixels): physical getter.
         const float fs = juce::jlimit(10.0f, 14.0f * uiScale,
                                       static_cast<float>(b.getHeight()) * 0.52f);
-        g.setFont(monoFont(fs));
+        g.setFont(monoFontPhysical(fs));
         g.drawFittedText(b.getButtonText(), b.getLocalBounds().reduced(3, 1),
                          juce::Justification::centred, 1, 0.65f);
     }
@@ -331,7 +388,14 @@ public:
 
     void positionComboBoxText(juce::ComboBox& box, juce::Label& label) override
     {
-        label.setBounds(6, 1, box.getWidth() - 22, box.getHeight() - 2);
+        // Left padding scales with the UI; the right inset follows
+        // the arrow geometry in drawComboBox (arrow centre at
+        // w - h * 0.625, half width h * 0.19, so the text must end
+        // before w - h * 0.815). A fixed 22 px inset let the text
+        // run under the arrow at large sizes.
+        const int leftPad = juce::roundToInt(6.0f * uiScale);
+        const int rightInset = juce::roundToInt(static_cast<float>(box.getHeight()) * 0.9f);
+        label.setBounds(leftPad, 1, box.getWidth() - leftPad - rightInset, box.getHeight() - 2);
         label.setFont(getComboBoxFont(box));
     }
 

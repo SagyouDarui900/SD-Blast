@@ -132,6 +132,29 @@ private:
     juce::AudioProcessorValueTreeState apvts;
     sdblast::BlastEngine engine;
 
+    // Raw parameter pointers cached once in the constructor so
+    // processBlock does not repeat 18 string-keyed APVTS lookups
+    // per block. The pointers stay valid for the processor's
+    // lifetime (parameters are created with the APVTS layout).
+    std::atomic<float>* pCharacter = nullptr;
+    std::atomic<float>* pMacro = nullptr;
+    std::atomic<float>* pInputDrive = nullptr;
+    std::atomic<float>* pSubProtect = nullptr;
+    std::atomic<float>* pSubBypass = nullptr;
+    std::atomic<float>* pLowMono = nullptr;
+    std::atomic<float>* pWarmDrive = nullptr;
+    std::atomic<float>* pHardDrive = nullptr;
+    std::atomic<float>* pLpfCutoff = nullptr;
+    std::atomic<float>* pLpfRes = nullptr;
+    std::atomic<float>* pCompAmount = nullptr;
+    std::atomic<float>* pThick = nullptr;
+    std::atomic<float>* pOversampling = nullptr;
+    std::atomic<float>* pAutoGain = nullptr;
+    std::atomic<float>* pSafetyCeiling = nullptr;
+    std::atomic<float>* pMix = nullptr;
+    std::atomic<float>* pOutput = nullptr;
+    std::atomic<float>* pBypass = nullptr;
+
     // Oversamplers are constructed once (factor fixed at construction) and
     // selected at run time, so switching the factor never allocates.
     juce::dsp::Oversampling<float> oversampling2x;

@@ -152,6 +152,13 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
     setupKnob(knobInput,     SDBlastAudioProcessor::paramInputDrive, "INPUT DRIVE", dbFormatter, parseStandardUnitValue);
     setupKnob(knobMacro,     SDBlastAudioProcessor::paramMacro,      "MACRO",     pctFormatter, parseStandardUnitValue);
 
+    // Bipolar knobs draw their arc/dots from the 0 dB position:
+    // INPUT DRIVE is symmetric (-24..+24 dB, centre 0.5), OUTPUT
+    // is asymmetric (-24..+12 dB, 0 dB at 24/36 of the sweep).
+    knobInput.slider.getProperties().set("bipolar", true);
+    knobOutput.slider.getProperties().set("bipolar", true);
+    knobOutput.slider.getProperties().set("bipolarCenter", 24.0 / 36.0);
+
     // Macro link: dragging Macro re-links; dragging an individual
     // Warm / Hard / Comp knob unlinks that one (spec 5.2).
     knobMacro.slider.onEditStart = [this]()
@@ -246,6 +253,40 @@ SDBlastAudioProcessorEditor::~SDBlastAudioProcessorEditor()
     setLookAndFeel(nullptr);
 }
 
+void SDBlastAudioProcessorEditor::mouseUp(const juce::MouseEvent& event)
+{
+    // Right-click on a knob opens the host's parameter context menu
+    // (the editor is registered as a mouse listener on every knob
+    // slider; the slider itself suppresses the drag on popup clicks).
+    // Same pattern as SD-Tune / SD-Duck: clicks on the slider's text
+    // box label are skipped so the text box keeps its own
+    // right-click behaviour.
+    if (!event.mods.isPopupMenu() || event.eventComponent == nullptr)
+        return;
+    if (dynamic_cast<juce::Label*>(event.eventComponent) != nullptr)
+        return;
+
+    juce::String paramId = event.eventComponent->getComponentID();
+    if (paramId.isEmpty())
+    {
+        if (auto* parentSlider = event.eventComponent->findParentComponentOfClass<sdblast::RetroSlider>())
+            paramId = parentSlider->getComponentID();
+    }
+
+    if (paramId.isEmpty())
+        return;
+
+    if (auto* param = audioProcessor.getAPVTS().getParameter(paramId))
+    {
+        if (auto* hostCtx = getHostContext())
+        {
+            if (auto menu = hostCtx->getContextMenuForParameter(param))
+                menu->getEquivalentPopupMenu().showMenuAsync(
+                    juce::PopupMenu::Options().withParentComponent(this));
+        }
+    }
+}
+
 void SDBlastAudioProcessorEditor::setupKnob(LabeledKnob& knob, const juce::String& paramId, const juce::String& name,
                                             std::function<juce::String(double)> textFormatter,
                                             std::function<double(const juce::String&)> textParser)
@@ -254,6 +295,9 @@ void SDBlastAudioProcessorEditor::setupKnob(LabeledKnob& knob, const juce::Strin
     knob.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 78, 17);
     knob.slider.setComponentID(paramId);
     addAndMakeVisible(knob.slider);
+    // Right-click host parameter menu is opened from the editor's
+    // mouseUp(), same as SD-Tune / SD-Duck.
+    knob.slider.addMouseListener(this, true);
 
     if (auto* param = audioProcessor.getAPVTS().getParameter(paramId))
     {
@@ -502,12 +546,12 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
     // Sidebar text: Title & sub-label. "SD-Blast" at 20 pt Audiowide
     // measures 102 px and fits the 134 px title area.
     g.setColour(pal.textInverted);
-    g.setFont(lookAndFeel.displayFont(20.0f * scaleY));
+    g.setFont(lookAndFeel.displayFont(20.0f));
     g.drawFittedText("SD-Blast", juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(11.0f * scaleY),
                                                       juce::roundToInt(sidebarW - 30.0f * scaleX), juce::roundToInt(30.0f * scaleY)),
                      juce::Justification::centredLeft, 1, 0.80f);
 
-    g.setFont(lookAndFeel.displayFont(10.5f * scaleY));
+    g.setFont(lookAndFeel.displayFont(10.5f));
     g.drawFittedText("CRUSH & SATURATE", juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(41.0f * scaleY),
                                                                juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(14.0f * scaleY)),
                      juce::Justification::centredLeft, 1, 0.80f);
@@ -518,7 +562,7 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
     g.setColour(pal.headerBandBg);
     g.fillRect(12.0f * scaleX, 57.0f * scaleY, sidebarW - 36.0f * scaleX, 13.0f * scaleY);
     g.setColour(pal.textInverted);
-    g.setFont(lookAndFeel.monoFont(10.5f * scaleY));
+    g.setFont(lookAndFeel.monoFont(10.5f));
     g.drawFittedText("CRUSH // TRACK // VST3",
                      juce::Rectangle<int>(juce::roundToInt(15.0f * scaleX), juce::roundToInt(57.0f * scaleY),
                                           juce::roundToInt(sidebarW - 42.0f * scaleX), juce::roundToInt(13.0f * scaleY)),
@@ -528,21 +572,21 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
     // value display 18 pt, same hierarchy as SD-EQ).
     static const char* kCharacterNames[4] = { "Warm", "Punch", "Bright", "Hard" };
     g.setColour(pal.textInverted);
-    g.setFont(lookAndFeel.displayFont(10.5f * scaleY));
+    g.setFont(lookAndFeel.displayFont(10.5f));
     g.drawText("MACRO", juce::Rectangle<float>(12.0f * scaleX, 82.0f * scaleY, sidebarW - 24.0f * scaleX, 15.0f * scaleY),
                juce::Justification::centredLeft, false);
 
-    g.setFont(lookAndFeel.displayFont(18.0f * scaleY));
+    g.setFont(lookAndFeel.displayFont(18.0f));
     g.drawFittedText(juce::String(lastMacroVal, 1) + " %",
                      juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(97.0f * scaleY),
                                           juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(27.0f * scaleY)),
                      juce::Justification::centredLeft, 1, 0.80f);
 
-    g.setFont(lookAndFeel.displayFont(10.5f * scaleY));
+    g.setFont(lookAndFeel.displayFont(10.5f));
     g.drawText("CHARACTER", juce::Rectangle<float>(12.0f * scaleX, 136.0f * scaleY, sidebarW - 24.0f * scaleX, 15.0f * scaleY),
                juce::Justification::centredLeft, false);
 
-    g.setFont(lookAndFeel.displayFont(18.0f * scaleY));
+    g.setFont(lookAndFeel.displayFont(18.0f));
     g.drawFittedText(juce::String(kCharacterNames[juce::jlimit(0, 3, lastCharacterIdx)]),
                      juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(151.0f * scaleY),
                                           juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(27.0f * scaleY)),
@@ -550,7 +594,7 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
 
     // Effective Warm / Hard / Comp (after Macro link / unlink).
     g.setColour(pal.textInverted);
-    g.setFont(lookAndFeel.monoFont(10.5f * scaleY));
+    g.setFont(lookAndFeel.monoFont(10.5f));
     std::ostringstream eff;
     eff << "W " << std::fixed << std::setprecision(0) << lastWarmEff
         << " %  H " << std::fixed << std::setprecision(0) << lastHardEff
@@ -601,7 +645,7 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
         drawChamferedRect(g, bandRect.getX(), bandRect.getY(), bandRect.getWidth(), bandRect.getHeight(), 6.0f * scale);
 
         g.setColour(pal.textInverted);
-        g.setFont(lookAndFeel.displayFont(10.5f * scaleY));
+        g.setFont(lookAndFeel.displayFont(10.5f));
         g.drawFittedText(colTitles[i], bandRect.reduced(6.0f * scaleX, 0.0f).toNearestInt(),
                          juce::Justification::centredLeft, 1, 0.80f);
     }
@@ -620,7 +664,7 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
         g.drawRoundedRectangle(card, 4.0f * scale, 1.0f * scale);
 
         g.setColour(pal.textDisabled);
-        g.setFont(lookAndFeel.displayFont(juce::jmax(9.5f, 10.0f * scaleY)));
+        g.setFont(lookAndFeel.displayFontPhysical(juce::jmax(9.5f, 10.0f * scaleY)));
         g.drawText(caption, card.reduced(6.0f * scaleX, 5.0f * scaleY), juce::Justification::topLeft, false);
     };
     drawReadoutCard(lblGr.getBounds(), "LEVELS");
@@ -695,14 +739,18 @@ void SDBlastAudioProcessorEditor::resized()
         const int lblH = juce::roundToInt(13.0f * scaleY);
         const int tbH  = juce::jmax(13, juce::roundToInt(14.0f * scaleY));
         const int tbW  = juce::jmax(60, juce::roundToInt(74.0f * scaleX));
-        k.label.setFont(lookAndFeel.monoFont(juce::jmax(10.0f, 11.0f * scaleY)));
+        k.label.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.0f, 11.0f * scaleY)));
         k.label.setBounds(cell.removeFromTop(lblH));
         k.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, tbW, tbH);
         k.slider.setBounds(cell);
     };
 
-    auto placeLabel = [](juce::Label& lbl, juce::Rectangle<int> cell)
+    auto placeLabel = [this, scaleY](juce::Label& lbl, juce::Rectangle<int> cell)
     {
+        // lblGr / lblEffective fonts follow the window size like the
+        // knob labels (they were fixed at the constructor's 11.5f).
+        // Physical getter: the size already includes scaleY.
+        lbl.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.0f, 11.5f * scaleY)));
         lbl.setBounds(cell);
     };
 

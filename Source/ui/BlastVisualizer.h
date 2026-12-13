@@ -113,25 +113,37 @@ public:
         const auto& pal = lookAndFeel.getCurrentPalette();
         const auto bounds = getLocalBounds().toFloat();
 
+        // All geometry below is in base-resolution pixels (visualizer
+        // base size 556x158 = 720x500 editor minus the 164 px sidebar
+        // and below the 158 px visualizer height) scaled by sx/sy for
+        // axis-aligned sizes and sc = min(sx, sy) for fonts, stroke
+        // widths and other uniform details. Without this the badge
+        // overlapped comboPreset at the minimum size (540x375) and
+        // the top strip covered the plot frame at the maximum size
+        // (1440x1000).
+        const float sx = bounds.getWidth() / 556.0f;
+        const float sy = bounds.getHeight() / 158.0f;
+        const float sc = juce::jmin(sx, sy);
+
         // Header badge (top-left over top strip).
-        const float badgeH = 17.0f;
-        const float badgeW = juce::jmin(124.0f, bounds.getWidth() * 0.35f);
-        const auto badgeRect = juce::Rectangle<float>(bounds.getX() + 6.0f, bounds.getY() + 5.0f, badgeW, badgeH);
+        const float badgeH = 17.0f * sy;
+        const float badgeW = juce::jmin(124.0f * sx, bounds.getWidth() * 0.35f);
+        const auto badgeRect = juce::Rectangle<float>(bounds.getX() + 6.0f * sx, bounds.getY() + 5.0f * sy, badgeW, badgeH);
         g.setColour(cachedBypassed ? pal.textDisabled : pal.mainAccent);
         g.fillRoundedRectangle(badgeRect, badgeH * 0.5f);
         g.setColour(pal.textInverted);
-        g.setFont(lookAndFeel.displayFont(9.5f));
+        g.setFont(lookAndFeel.displayFontPhysical(9.5f * sc));
         g.drawFittedText(cachedBypassed ? "BYPASSED" : "CRUSH & TONE",
-                         badgeRect.reduced(6.0f, 0.0f).toNearestInt(),
+                         badgeRect.reduced(6.0f * sx, 0.0f).toNearestInt(),
                          juce::Justification::centred, 1, 0.85f);
 
-        const auto content = juce::Rectangle<float>(bounds.getX() + 6.0f, bounds.getY() + 28.0f,
-                                                    bounds.getWidth() - 12.0f,
-                                                    bounds.getHeight() - 34.0f);
+        const auto content = juce::Rectangle<float>(bounds.getX() + 6.0f * sx, bounds.getY() + 28.0f * sy,
+                                                    bounds.getWidth() - 12.0f * sx,
+                                                    bounds.getHeight() - 34.0f * sy);
         if (content.getWidth() <= 20.0f || content.getHeight() <= 20.0f)
             return;
 
-        const float gap = 8.0f;
+        const float gap = 8.0f * sx;
         const float curveW = std::floor(content.getWidth() * 0.36f);
         const auto curveRect = juce::Rectangle<float>(content.getX(), content.getY(), curveW, content.getHeight());
         const auto toneRect  = juce::Rectangle<float>(curveRect.getRight() + gap, content.getY(),
@@ -152,13 +164,13 @@ public:
             g.setColour(pal.borderLine);
             auto chamfer = [&](float x0, float y0, float x1, float y1, float vx, float vy)
             {
-                g.drawLine(x0, y0, x1, y1, 1.0f);
-                g.fillEllipse(vx - 1.5f, vy - 1.5f, 3.0f, 3.0f);
+                g.drawLine(x0, y0, x1, y1, 1.0f * sc);
+                g.fillEllipse(vx - 1.5f * sc, vy - 1.5f * sc, 3.0f * sc, 3.0f * sc);
             };
-            chamfer(cx0 + 7.0f, cy0, cx0, cy0 + 7.0f, cx0 - 3.0f, cy0 - 5.0f);
-            chamfer(cx1 - 7.0f, cy0, cx1, cy0 + 7.0f, cx1 + 3.0f, cy0 - 5.0f);
-            chamfer(cx0 + 7.0f, cy1, cx0, cy1 - 7.0f, cx0 - 3.0f, cy1 + 3.0f);
-            chamfer(cx1 - 7.0f, cy1, cx1, cy1 - 7.0f, cx1 + 3.0f, cy1 + 3.0f);
+            chamfer(cx0 + 7.0f * sc, cy0, cx0, cy0 + 7.0f * sc, cx0 - 3.0f * sc, cy0 - 5.0f * sc);
+            chamfer(cx1 - 7.0f * sc, cy0, cx1, cy0 + 7.0f * sc, cx1 + 3.0f * sc, cy0 - 5.0f * sc);
+            chamfer(cx0 + 7.0f * sc, cy1, cx0, cy1 - 7.0f * sc, cx0 - 3.0f * sc, cy1 + 3.0f * sc);
+            chamfer(cx1 - 7.0f * sc, cy1, cx1, cy1 - 7.0f * sc, cx1 + 3.0f * sc, cy1 + 3.0f * sc);
         }
 
         const float alphaDim = cachedBypassed ? 0.42f : 1.0f;
@@ -166,13 +178,13 @@ public:
         // --- Left Pane: Waveshaper Transfer Curve ---
         {
             g.setColour(pal.subDecor);
-            g.drawRect(curveRect, 1.0f);
+            g.drawRect(curveRect, 1.0f * sc);
             g.drawHorizontalLine(static_cast<int>(curveRect.getCentreY()), curveRect.getX(), curveRect.getRight());
             g.drawVerticalLine(static_cast<int>(curveRect.getCentreX()), curveRect.getY(), curveRect.getBottom());
-            g.drawLine(curveRect.getX(), curveRect.getBottom(), curveRect.getRight(), curveRect.getY(), 1.0f);
+            g.drawLine(curveRect.getX(), curveRect.getBottom(), curveRect.getRight(), curveRect.getY(), 1.0f * sc);
 
             g.setColour(pal.mainAccent.withMultipliedAlpha(alphaDim));
-            g.strokePath(cachedCurvePath, juce::PathStrokeType(2.0f));
+            g.strokePath(cachedCurvePath, juce::PathStrokeType(2.0f * sc));
 
             // Active input amplitude ball along transfer curve.
             if (!cachedBypassed && smoothInDb > -60.0f)
@@ -182,30 +194,30 @@ public:
                 const float bx = curveRect.getCentreX() + inAmp * (curveRect.getWidth() * 0.48f);
                 const float by = curveRect.getCentreY() - outAmp * (curveRect.getHeight() * 0.46f);
                 g.setColour(pal.textMain);
-                g.fillEllipse(bx - 3.5f, by - 3.5f, 7.0f, 7.0f);
+                g.fillEllipse(bx - 3.5f * sc, by - 3.5f * sc, 7.0f * sc, 7.0f * sc);
             }
 
             g.setColour(pal.textDisabled);
-            g.setFont(lookAndFeel.monoFont(9.5f));
-            g.drawText("SHAPER", curveRect.reduced(4.0f, 2.0f), juce::Justification::topLeft, false);
+            g.setFont(lookAndFeel.monoFontPhysical(9.5f * sc));
+            g.drawText("SHAPER", curveRect.reduced(4.0f * sx, 2.0f * sy), juce::Justification::topLeft, false);
             if (std::abs(cachedInputDrive) >= 0.5f)
             {
                 std::ostringstream ds;
                 ds << (cachedInputDrive > 0.0f ? "+" : "") << std::fixed << std::setprecision(1) << cachedInputDrive << " dB";
-                g.drawText(juce::String(ds.str()), curveRect.reduced(4.0f, 2.0f), juce::Justification::topRight, false);
+                g.drawText(juce::String(ds.str()), curveRect.reduced(4.0f * sx, 2.0f * sy), juce::Justification::topRight, false);
             }
         }
 
         // --- Right Pane: Tone / Filter Response + Meters ---
         {
-            const float meterBarH = 14.0f;
-            const auto plotRect = toneRect.withTrimmedBottom(meterBarH + 4.0f);
-            const auto meterRect = juce::Rectangle<float>(toneRect.getX(), plotRect.getBottom() + 4.0f,
+            const float meterBarH = 14.0f * sy;
+            const auto plotRect = toneRect.withTrimmedBottom(meterBarH + 4.0f * sy);
+            const auto meterRect = juce::Rectangle<float>(toneRect.getX(), plotRect.getBottom() + 4.0f * sy,
                                                           toneRect.getWidth(), meterBarH);
 
             // Horizontal 0 dB & -12 dB lines
             g.setColour(pal.subDecor);
-            g.drawRect(plotRect, 1.0f);
+            g.drawRect(plotRect, 1.0f * sc);
             const float y0 = plotRect.getY() + plotRect.getHeight() * 0.25f;
             const float y12 = plotRect.getY() + plotRect.getHeight() * 0.625f;
             g.drawHorizontalLine(static_cast<int>(y0), plotRect.getX(), plotRect.getRight());
@@ -223,11 +235,11 @@ public:
             g.setColour(pal.mainAccent.withMultipliedAlpha(0.22f * alphaDim));
             g.fillPath(cachedToneFillPath);
             g.setColour(pal.mainAccent.withMultipliedAlpha(alphaDim));
-            g.strokePath(cachedToneStrokePath, juce::PathStrokeType(2.0f));
+            g.strokePath(cachedToneStrokePath, juce::PathStrokeType(2.0f * sc));
 
             g.setColour(pal.textDisabled);
-            g.setFont(lookAndFeel.monoFont(9.5f));
-            g.drawText("TONE / LPF", plotRect.reduced(4.0f, 2.0f), juce::Justification::topLeft, false);
+            g.setFont(lookAndFeel.monoFontPhysical(9.5f * sc));
+            g.drawText("TONE / LPF", plotRect.reduced(4.0f * sx, 2.0f * sy), juce::Justification::topLeft, false);
 
             // No numeric GR readout here: the LEVELS card below the
             // visualizer already shows GR/OUT values, and the GR mini
@@ -235,28 +247,28 @@ public:
             // top-right "GR -x.x dB" text was removed.)
 
             // Bottom strip inside right pane: IN / OUT / GR compact horizontal bars
-            const float thirdW = (meterRect.getWidth() - 8.0f) / 3.0f;
+            const float thirdW = (meterRect.getWidth() - 8.0f * sx) / 3.0f;
             auto drawMiniBar = [&](juce::Rectangle<float> r, const char* tag, float norm, juce::Colour col)
             {
                 g.setColour(pal.subDecor);
-                g.drawRect(r, 1.0f);
-                const float fillW = juce::jlimit(0.0f, 1.0f, norm) * (r.getWidth() - 2.0f);
+                g.drawRect(r, 1.0f * sc);
+                const float fillW = juce::jlimit(0.0f, 1.0f, norm) * (r.getWidth() - 2.0f * sc);
                 if (fillW > 0.5f)
                 {
                     g.setColour(col.withMultipliedAlpha(alphaDim));
-                    g.fillRect(r.getX() + 1.0f, r.getY() + 1.0f, fillW, r.getHeight() - 2.0f);
+                    g.fillRect(r.getX() + 1.0f * sc, r.getY() + 1.0f * sc, fillW, r.getHeight() - 2.0f * sc);
                 }
                 g.setColour(pal.textMain);
-                g.setFont(lookAndFeel.monoFont(9.0f));
-                g.drawText(tag, r.reduced(4.0f, 0.0f), juce::Justification::centredLeft, false);
+                g.setFont(lookAndFeel.monoFontPhysical(9.0f * sc));
+                g.drawText(tag, r.reduced(4.0f * sx, 0.0f), juce::Justification::centredLeft, false);
             };
 
             const float inNorm  = juce::jlimit(0.0f, 1.0f, (smoothInDb + 60.0f) / 60.0f);
             const float outNorm = juce::jlimit(0.0f, 1.0f, (smoothOutDb + 60.0f) / 60.0f);
             const float grNorm  = juce::jlimit(0.0f, 1.0f, smoothGrDb / 24.0f);
             drawMiniBar(meterRect.withWidth(thirdW), "IN", inNorm, pal.subDecor.darker(0.2f));
-            drawMiniBar(meterRect.withX(meterRect.getX() + thirdW + 4.0f).withWidth(thirdW), "OUT", outNorm, pal.mainAccent);
-            drawMiniBar(meterRect.withX(meterRect.getX() + (thirdW + 4.0f) * 2.0f).withWidth(thirdW), "GR", grNorm,
+            drawMiniBar(meterRect.withX(meterRect.getX() + thirdW + 4.0f * sx).withWidth(thirdW), "OUT", outNorm, pal.mainAccent);
+            drawMiniBar(meterRect.withX(meterRect.getX() + (thirdW + 4.0f * sx) * 2.0f).withWidth(thirdW), "GR", grNorm,
                         smoothGrDb > 12.0f ? pal.grHigh : pal.grMid);
         }
     }
@@ -335,7 +347,10 @@ private:
 
     void rebuildTonePath(const juce::Rectangle<float>& toneRect)
     {
-        const auto plotRect = toneRect.withTrimmedBottom(18.0f);
+        // Same trim as paint(): meterBarH (14 * sy) + 4 * sy gap,
+        // with sy from the visualizer height (base 158).
+        const float sy = static_cast<float>(getHeight()) / 158.0f;
+        const auto plotRect = toneRect.withTrimmedBottom(14.0f * sy + 4.0f * sy);
         cachedToneStrokePath.clear();
         cachedToneFillPath.clear();
         if (plotRect.getWidth() <= 4.0f || plotRect.getHeight() <= 4.0f)

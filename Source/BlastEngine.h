@@ -611,9 +611,22 @@ private:
             tb0 = 1.0f; tb1 = 0.0f; tb2 = 0.0f; ta1 = 0.0f; ta2 = 0.0f;
         }
 
+        // Nyquist guard: clamp the design frequency to
+        // sampleRate * 0.49 before computing w0. At 1x oversampling
+        // with a low host rate (e.g. 32 kHz) an unclamped 19999 Hz
+        // cutoff gives w0 >= pi, sin(w0) <= 0 and a pole outside the
+        // unit circle. The clamp is applied here, where the target
+        // coefficients are computed, so the per-sample coefficient
+        // interpolation is unaffected.
+        static double safeW0(float freqHz, double sampleRate) noexcept
+        {
+            const double safeFreq = std::clamp(static_cast<double>(freqHz), 1.0, sampleRate * 0.49);
+            return 2.0 * 3.141592653589793 * safeFreq / sampleRate;
+        }
+
         void setLowpass(float freqHz, float q, double sampleRate) noexcept
         {
-            const double w0 = 2.0 * 3.141592653589793 * static_cast<double>(freqHz) / sampleRate;
+            const double w0 = safeW0(freqHz, sampleRate);
             const double alpha = std::sin(w0) / (2.0 * static_cast<double>(q));
             const double cosw = std::cos(w0);
             const double a0 = 1.0 + alpha;
@@ -626,7 +639,7 @@ private:
 
         void setHighpass(float freqHz, float q, double sampleRate) noexcept
         {
-            const double w0 = 2.0 * 3.141592653589793 * static_cast<double>(freqHz) / sampleRate;
+            const double w0 = safeW0(freqHz, sampleRate);
             const double alpha = std::sin(w0) / (2.0 * static_cast<double>(q));
             const double cosw = std::cos(w0);
             const double a0 = 1.0 + alpha;
@@ -640,7 +653,7 @@ private:
         void setHighShelf(float freqHz, float gainDb, double sampleRate) noexcept
         {
             const double A = std::pow(10.0, static_cast<double>(gainDb) / 40.0);
-            const double w0 = 2.0 * 3.141592653589793 * static_cast<double>(freqHz) / sampleRate;
+            const double w0 = safeW0(freqHz, sampleRate);
             const double cosw = std::cos(w0);
             const double sinw = std::sin(w0);
             const double alpha = sinw / 1.4142135623730951; // S = 1 (Q = 1/sqrt(2))

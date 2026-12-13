@@ -11,13 +11,22 @@
 namespace sdblast
 {
 
-// Rotary knob (SD-Verb's RetroSlider) with an edit-start hook.
+// Rotary knob (SD-Tune / SD-Duck RetroSlider) with an edit-start hook.
 // The editor uses onEditStart to tell the processor about Macro link /
 // unlink (spec 5.2): dragging Macro re-links, dragging an individual
 // Warm / Hard / Comp knob unlinks that one. Double-click resets to
 // the parameter default (handled by Slider); Alt+Click / Shift+
-// Double-click opens the text box; right-click is left for the host
-// context menu (mouseDown returns early on popup clicks).
+// Double-click opens the text box; Ctrl+Click (Cmd+Click on macOS)
+// also resets to the default; right-click is handled by the editor's
+// mouseUp, which opens the host parameter context menu.
+//
+// Dragging uses accumulated normalised increments (SD-Tune pattern):
+// each mouseDrag adds the per-event movement divided by
+// pixelsPerFullSweep (240 normally, 1800 with Shift) to the value
+// captured at drag start, so Shift fine adjustment works and
+// pressing / releasing Shift mid-drag does not jump the value. The
+// previous implementation only changed setVelocityModeParameters
+// without enabling velocity mode, so Shift fine drag never worked.
 class RetroSlider : public juce::Slider
 {
 public:
@@ -35,23 +44,45 @@ public:
             return;
 
         if (onEditStart) onEditStart();
-        setVelocityModeParameters(e.mods.isShiftDown() ? 0.15 : 1.0, 1, 0.0);
-        fineDrag = e.mods.isShiftDown();
+
+        if ((e.mods.isCtrlDown() || e.mods.isCommandDown()) && isDoubleClickReturnEnabled())
+        {
+            startedDragging();
+            setValue(getDoubleClickReturnValue(), juce::sendNotificationSync);
+            stoppedDragging();
+            wasCtrlReset = true;
+            return;
+        }
+
+        wasCtrlReset = false;
+        accumulatedNorm = valueToProportionOfLength(getValue());
+        lastDragPos = e.position;
         juce::Slider::mouseDown(e);
     }
 
-    // Shift + drag is a fine adjustment: JUCE has no Shift fine mode for
-    // rotary sliders, so the velocity sensitivity is lowered while Shift
-    // is held and restored when it is released or the drag ends.
     void mouseDrag(const juce::MouseEvent& e) override
     {
-        const bool fine = e.mods.isShiftDown();
-        if (fine != fineDrag)
+        if (!isEnabled() || wasCtrlReset || e.mods.isPopupMenu() || e.mods.isAltDown())
+            return;
+
+        // While Ctrl/Cmd is held mid-drag the value does not move,
+        // but the reference position still tracks the mouse so
+        // releasing the modifier does not jump the value.
+        if (e.mods.isCtrlDown() || e.mods.isCommandDown())
         {
-            fineDrag = fine;
-            setVelocityModeParameters(fine ? 0.15 : 1.0, 1, 0.0);
+            lastDragPos = e.position;
+            return;
         }
-        juce::Slider::mouseDrag(e);
+
+        const float dx = e.position.x - lastDragPos.x;
+        const float dy = lastDragPos.y - e.position.y;
+        lastDragPos = e.position;
+
+        const double pixelsPerFullSweep = e.mods.isShiftDown() ? 1800.0 : 240.0;
+        const double deltaNorm = static_cast<double>(dx + dy) / pixelsPerFullSweep;
+        accumulatedNorm = juce::jlimit(0.0, 1.0, accumulatedNorm + deltaNorm);
+        setValue(snapValue(proportionOfLengthToValue(accumulatedNorm), notDragging),
+                 juce::sendNotificationSync);
     }
 
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
@@ -78,6 +109,7 @@ public:
         }
         if (onEditStart) onEditStart();
         juce::Slider::mouseDoubleClick(e);
+        accumulatedNorm = valueToProportionOfLength(getValue());
     }
 
     void mouseUp(const juce::MouseEvent& e) override
@@ -85,13 +117,19 @@ public:
         if (e.mods.isPopupMenu())
             return;
 
-        setVelocityModeParameters(1.0, 1, 0.0);
-        fineDrag = false;
+        if (wasCtrlReset)
+        {
+            wasCtrlReset = false;
+            return;
+        }
+
         juce::Slider::mouseUp(e);
     }
 
 private:
-    bool fineDrag = false;
+    juce::Point<float> lastDragPos {};
+    double accumulatedNorm = 0.0;
+    bool wasCtrlReset = false;
 };
 
 } // namespace sdblast
@@ -105,6 +143,7 @@ public:
 
     void paint(juce::Graphics&) override;
     void resized() override;
+    void mouseUp(const juce::MouseEvent& event) override;
 
 private:
     struct LabeledKnob
