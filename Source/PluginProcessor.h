@@ -19,6 +19,8 @@ public:
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
 
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    void processBlockBypassed(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    juce::AudioProcessorParameter* getBypassParameter() const override;
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -129,6 +131,18 @@ private:
     juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void parameterChanged(const juce::String& parameterID, float newValue) override;
 
+    // Shared implementation for processBlock / processBlockBypassed.
+    // forceBypass is true when the host bypassed the plugin (the
+    // wrapper calls processBlockBypassed); the internal bypass
+    // parameter is honoured in both entry points. Routing both
+    // through one state machine keeps the 10 ms bypass crossfade
+    // and the latency-aligned dry path identical for host bypass
+    // and the plugin's own Bypass button.
+    void processCommon(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi, bool forceBypass);
+    // Writes the input into the dry delay ring and replaces the
+    // buffer with the latency-delayed dry signal (settled bypass).
+    void outputLatencyAlignedDry(juce::AudioBuffer<float>& buffer, int numSamples);
+
     juce::AudioProcessorValueTreeState apvts;
     sdblast::BlastEngine engine;
 
@@ -171,6 +185,21 @@ private:
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> osMixSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> osOutputGainSmoothed;
     bool osSmoothersPrimed = false;
+
+    // Bypass crossfade: 1.0 = active (wet), 0.0 = bypassed
+    // (latency-aligned dry), 10 ms linear ramp. While the ramp is
+    // moving the engine keeps processing so the fade has a live
+    // wet signal; once it settles at 0.0 the engine state is
+    // reset once (preserving the Auto-Gain correction) and only
+    // the dry ring runs. bypassPrimed snaps the ramp to the
+    // current bypass state on the first block after prepare, so
+    // starting bypassed does not fade in from wet.
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> bypassMixSmoothed;
+    bool bypassPrimed = false;
+    bool bypassResetDone = false;
+    // Dry copy for the 1x crossfade (latency 0: the dry signal is
+    // the block input). Sized in prepareToPlay; chunked use only.
+    juce::AudioBuffer<float> bypassDryScratch;
 
     // > 0 while an internal parameter write (preset apply, A/B
     // recall, state restore, linked-knob sync) is in progress; the

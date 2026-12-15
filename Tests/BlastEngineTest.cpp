@@ -116,6 +116,14 @@ double goertzelMag(const std::vector<float>& v, double freq, int n)
 // THD (%) of the steady-state output for a sine input, harmonics 2..10.
 // The analysis block holds a whole number of cycles and is processed
 // in 512-sample chunks so the engine block-size guard never trips.
+// Each pass feeds a FRESH copy of the sine (the previous version
+// re-processed the output in place 40 times, which let the Hard
+// clip's DC offset accumulate pass over pass and inflated the
+// 50 Hz reading to 52.95%; with the Wet-path DC blocker that
+// accumulation no longer happens. Fresh-input steady-state THD is
+// unchanged by the blocker: e.g. Macro 100% Hard at 1 kHz measures
+// 37.09% before and 37.08% after, with the output mean going from
+// 0.0123 to ~0.)
 double measureThd(sdblast::BlastSettings s, double freq, float amp)
 {
     const int cycles = 16;
@@ -123,17 +131,17 @@ double measureThd(sdblast::BlastSettings s, double freq, float amp)
     sdblast::BlastEngine eng;
     eng.prepare(kSampleRate, kBlock);
     eng.setSettings(s);
-    std::vector<float> buf(static_cast<size_t>(n)), bufR(static_cast<size_t>(n));
+    std::vector<float> in(static_cast<size_t>(n)), buf(static_cast<size_t>(n)), bufR(static_cast<size_t>(n));
     for (int i = 0; i < n; ++i)
-    {
-        const float v = amp * static_cast<float>(
+        in[static_cast<size_t>(i)] = amp * static_cast<float>(
             std::sin(2.0 * 3.141592653589793 * freq * static_cast<double>(i) / kSampleRate));
-        buf[static_cast<size_t>(i)] = v;
-        bufR[static_cast<size_t>(i)] = v;
-    }
     for (int b = 0; b < 40; ++b)
+    {
+        buf = in;
+        bufR = in;
         for (int off = 0; off < n; off += kBlock)
             eng.process(buf.data() + off, bufR.data() + off, std::min(kBlock, n - off));
+    }
     const double fund = goertzelMag(buf, freq, n);
     double harmSq = 0.0;
     for (int h = 2; h <= 10; ++h)
@@ -144,7 +152,8 @@ double measureThd(sdblast::BlastSettings s, double freq, float amp)
 void testPreDriveAndLowWarm()
 {
     // (a) Macro 100% Hard must be far hotter than before the redesign
-    // (old: THD 4.44% at 1 kHz, amp 0.5). Measured after: 41.89%.
+    // (old: THD 4.44% at 1 kHz, amp 0.5). Fresh-input steady-state
+    // measurement: 37.08%.
     {
         const auto t = sdblast::macroTargets(3);
         auto s = baseSettings();
@@ -157,7 +166,7 @@ void testPreDriveAndLowWarm()
         std::cout << "  Macro 100% Hard THD 1 kHz: " << thd << "% (was 4.44%)\n";
         CHECK(thd > 20.0);
     }
-    // (a2) Macro 100% Warm: measured 31.75% (was 9.38%).
+    // (a2) Macro 100% Warm: fresh-input steady-state 39.56% (was 9.38%).
     {
         const auto t = sdblast::macroTargets(0);
         auto s = baseSettings();
@@ -171,7 +180,7 @@ void testPreDriveAndLowWarm()
         CHECK(thd > 20.0);
     }
     // (b) 100 Hz, Warm 100% + Hard 100%, Sub Protect ON: the low band
-    // now gets 50% Warm, so THD rises from 7.24% (measured 10.12%).
+    // gets 50% Warm. Fresh-input steady-state: 11.22%.
     {
         auto s = baseSettings();
         s.macro = 0.0f;
@@ -180,11 +189,14 @@ void testPreDriveAndLowWarm()
         s.subProtect = true;
         s.subBypassHz = 90.0f;
         const double thd = measureThd(s, 100.0, 0.5f);
-        std::cout << "  100 Hz W100+H100 Sub ON THD: " << thd << "% (was 7.24%)\n";
+        std::cout << "  100 Hz W100+H100 Sub ON THD: " << thd << "%\n";
         CHECK(thd > 8.0);
     }
-    // (b2) 50 Hz, same settings: the kick fundamental itself is now
-    // saturated by the low-band Warm (measured 52.95%).
+    // (b2) 50 Hz: the kick fundamental itself is saturated by the
+    // low-band Warm. Compare against Hard-only (Warm 0%), where the
+    // protected low band passes clean and only the small high-band
+    // residue is clipped. Fresh-input steady-state: W100+H100
+    // 10.88% vs H100-only ~2%.
     {
         auto s = baseSettings();
         s.macro = 0.0f;
@@ -192,9 +204,13 @@ void testPreDriveAndLowWarm()
         s.hardDrive = 100.0f;
         s.subProtect = true;
         s.subBypassHz = 90.0f;
-        const double thd = measureThd(s, 50.0, 0.5f);
-        std::cout << "  50 Hz W100+H100 Sub ON THD: " << thd << "%\n";
-        CHECK(thd > 30.0);
+        const double thdWarm = measureThd(s, 50.0, 0.5f);
+        s.warmDrive = 0.0f;
+        const double thdHardOnly = measureThd(s, 50.0, 0.5f);
+        std::cout << "  50 Hz Sub ON THD: W100+H100 " << thdWarm
+                  << "%, H100 only " << thdHardOnly << "%\n";
+        CHECK(thdWarm > 8.0);
+        CHECK(thdWarm > thdHardOnly * 3.0);
     }
     std::cout << "  [OK] Macro pre-drive + low-band Warm (gabber redesign)\n";
 }
@@ -504,33 +520,230 @@ void testParameterSmoothing()
 {
     // A step change of Output (0 dB -> -20 dB) must ramp over
     // ~10 ms instead of stepping at the block boundary (zipper
-    // noise), and must settle at the new value.
+    // noise), and must settle at the new value. Uses a 1 kHz sine
+    // (continuous phase) measured by RMS: the previous version
+    // used a constant 0.5 signal, which the Wet-path DC blocker
+    // now correctly decays to zero, so a DC probe no longer
+    // measures the output gain.
     sdblast::BlastEngine eng;
     eng.prepare(kSampleRate, kBlock);
     auto s = baseSettings();
     eng.setSettings(s);
-    std::vector<float> l(kBlock, 0.5f), r(kBlock, 0.5f);
-    eng.process(l.data(), r.data(), kBlock);
-    checkNear(l[0], 0.5f, 0.001f, "output 0 dB before step");
+    std::vector<float> l(kBlock), r(kBlock);
+    double phase = 0.0;
+    auto runBlock = [&]()
+    {
+        for (int i = 0; i < kBlock; ++i)
+        {
+            const float v = 0.5f * static_cast<float>(std::sin(phase));
+            l[static_cast<size_t>(i)] = v;
+            r[static_cast<size_t>(i)] = v;
+            phase += 2.0 * 3.141592653589793 * 1000.0 / kSampleRate;
+        }
+        eng.process(l.data(), r.data(), kBlock);
+        return rmsOf(l, r);
+    };
+    const float rmsBefore = runBlock();
+    checkNear(rmsBefore, 0.5f / std::sqrt(2.0f), 0.01f, "output 0 dB before step");
 
     s.outputDb = -20.0f;
     eng.setSettings(s);
-    std::fill(l.begin(), l.end(), 0.5f);
-    std::fill(r.begin(), r.end(), 0.5f);
-    eng.process(l.data(), r.data(), kBlock);
-    // First sample after the step is still near the old gain...
-    CHECK(l[0] > 0.45f);
-    // ...and the gain falls monotonically through the block.
-    CHECK(l[kBlock - 1] < l[0]);
-    CHECK(l[kBlock - 1] > 0.05f);
+    const float rmsStepBlock = runBlock();
+    // The step block (11.6 ms) sits between the old and new gains:
+    // neither stepped straight to -20 dB (RMS 0.035) nor still at
+    // 0 dB (RMS 0.354).
+    std::cout << "  Output step block RMS: " << rmsStepBlock << " (0 dB: " << rmsBefore << ")\n";
+    CHECK(rmsStepBlock > 0.08f);
+    CHECK(rmsStepBlock < rmsBefore * 0.85f);
+    float rmsSettled = 0.0f;
     for (int b = 0; b < 40; ++b)
+        rmsSettled = runBlock();
+    checkNear(rmsSettled, 0.05f / std::sqrt(2.0f), 0.003f, "output settles at -20 dB");
+    std::cout << "  [OK] parameter smoothing (10 ms ramp, no block step)\n";
+}
+
+void testDcBlocker()
+{
+    // 1. Warm is an odd function: warmShape(-x) == -warmShape(x),
+    // so it generates no DC from symmetric input. Hard is the DC
+    // source: its clip limits are asymmetric (0.3 / -0.225 at
+    // drive 100%).
+    for (float x : { -2.0f, -0.7f, -0.1f, 0.3f, 1.5f })
+        checkNear(sdblast::BlastEngine::warmShape(-x, 1.0f),
+                  -sdblast::BlastEngine::warmShape(x, 1.0f), 1e-6f, "warmShape is odd");
+    checkNear(sdblast::BlastEngine::hardShape(10.0f, 1.0f), 0.3f, 1e-6f, "hard positive limit");
+    checkNear(sdblast::BlastEngine::hardShape(-10.0f, 1.0f), -0.225f, 1e-6f, "hard negative limit");
+
+    // 2. Hard 100% on a symmetric sine: without a DC blocker the
+    // output mean would be ~0.025 (measured on the pre-blocker
+    // engine at 1 kHz, amp 0.15). With the Wet-path blocker the
+    // steady-state mean must be ~0 while clipping still happens.
     {
-        std::fill(l.begin(), l.end(), 0.5f);
-        std::fill(r.begin(), r.end(), 0.5f);
+        sdblast::BlastEngine eng;
+        eng.prepare(kSampleRate, kBlock);
+        auto s = baseSettings();
+        s.hardDrive = 100.0f;
+        eng.setSettings(s);
+        std::vector<float> l(kBlock), r(kBlock);
+        double phase = 0.0;
+        double meanSum = 0.0;
+        long meanCount = 0;
+        float peak = 0.0f;
+        for (int b = 0; b < 120; ++b)
+        {
+            for (int i = 0; i < kBlock; ++i)
+            {
+                const float v = 0.8f * static_cast<float>(std::sin(phase));
+                l[static_cast<size_t>(i)] = v;
+                r[static_cast<size_t>(i)] = v;
+                phase += 2.0 * 3.141592653589793 * 200.0 / kSampleRate;
+            }
+            eng.process(l.data(), r.data(), kBlock);
+            if (b >= 100)
+            {
+                for (int i = 0; i < kBlock; ++i)
+                    meanSum += l[static_cast<size_t>(i)];
+                meanCount += kBlock;
+                peak = std::max(peak, peakOf(l, r));
+            }
+        }
+        const double mean = meanSum / static_cast<double>(meanCount);
+        std::cout << "  Hard 100% 200 Hz: steady-state mean " << mean << ", peak " << peak << "\n";
+        CHECK(std::abs(mean) < 0.002);
+        CHECK(peak > 0.2f); // still clipped, not silenced
+    }
+
+    // 3. Mix 0% null is preserved with the blocker in the Wet path
+    // (the Dry path never passes through it).
+    {
+        sdblast::BlastEngine eng;
+        eng.prepare(kSampleRate, kBlock);
+        auto s = baseSettings();
+        s.hardDrive = 100.0f;
+        s.warmDrive = 100.0f;
+        s.mix = 0.0f;
+        eng.setSettings(s);
+        std::vector<float> l(kBlock), r(kBlock);
+        fillSine(l, r, 0.8f, 200.0);
+        const std::vector<float> origL = l, origR = r;
+        eng.process(l.data(), r.data(), kBlock);
+        float maxDiff = 0.0f;
+        for (int i = 0; i < kBlock; ++i)
+            maxDiff = std::max(maxDiff, std::max(std::abs(l[i] - origL[i]), std::abs(r[i] - origR[i])));
+        std::cout << "  Mix 0% with DC blocker in Wet: max residual " << maxDiff << "\n";
+        CHECK(maxDiff < 3.16e-5f);
+    }
+
+    // 4. A DC input on the Wet path decays to ~0 (5 Hz blocker,
+    // 31.8 ms time constant; 100 blocks = 1.16 s).
+    {
+        sdblast::BlastEngine eng;
+        eng.prepare(kSampleRate, kBlock);
+        eng.setSettings(baseSettings());
+        std::vector<float> l(kBlock), r(kBlock);
+        for (int b = 0; b < 100; ++b)
+        {
+            std::fill(l.begin(), l.end(), 0.5f);
+            std::fill(r.begin(), r.end(), 0.5f);
+            eng.process(l.data(), r.data(), kBlock);
+        }
+        std::cout << "  DC input 0.5 after 1.16 s: peak " << peakOf(l, r) << "\n";
+        CHECK(peakOf(l, r) < 0.005f);
+    }
+    std::cout << "  [OK] DC blocker (Wet only, Mix 0% null preserved)\n";
+}
+
+void testAutoGainPreservedReset()
+{
+    // resetPreservingAutoGain() keeps the converged correction so
+    // un-bypassing does not restart from 0 dB; plain reset()
+    // clears it.
+    sdblast::BlastEngine eng;
+    eng.prepare(kSampleRate, kBlock);
+    auto s = baseSettings();
+    s.warmDrive = 100.0f;
+    s.autoGain = true;
+    eng.setSettings(s);
+    std::vector<float> l(kBlock), r(kBlock);
+    for (int b = 0; b < 260; ++b)
+    {
+        fillSine(l, r, 0.1f, 440.0);
         eng.process(l.data(), r.data(), kBlock);
     }
-    checkNear(l[kBlock - 1], 0.05f, 0.001f, "output settles at -20 dB");
-    std::cout << "  [OK] parameter smoothing (10 ms ramp, no block step)\n";
+    const float convergedDb = eng.getAutoGainDb();
+    std::cout << "  Auto-Gain converged: " << convergedDb << " dB\n";
+    CHECK(std::abs(convergedDb) > 1.0f);
+
+    eng.resetPreservingAutoGain();
+    checkNear(eng.getAutoGainDb(), convergedDb, 1e-6f, "preserving reset keeps Auto-Gain dB");
+    for (int b = 0; b < 5; ++b)
+    {
+        fillSine(l, r, 0.1f, 440.0);
+        eng.process(l.data(), r.data(), kBlock);
+    }
+    std::cout << "  Auto-Gain 5 blocks after preserving reset: " << eng.getAutoGainDb() << " dB\n";
+    CHECK(std::abs(eng.getAutoGainDb() - convergedDb) < 1.0f);
+
+    eng.reset();
+    checkNear(eng.getAutoGainDb(), 0.0f, 1e-6f, "plain reset clears Auto-Gain dB");
+    std::cout << "  [OK] Auto-Gain preserved across resetPreservingAutoGain()\n";
+}
+
+void testCoeffAndSmootherConvergence()
+{
+    // After a parameter change the smoothers / coefficient lerps
+    // converge and stop; the steady-state output must then match
+    // a fresh engine that snapped straight to the same settings
+    // (same signal, settled filters), and a mid-stream change
+    // must stay finite throughout.
+    auto s = baseSettings();
+    s.warmDrive = 60.0f;
+    s.hardDrive = 40.0f;
+    s.compAmount = 50.0f;
+    s.subProtect = true;
+    s.lpfCutoffHz = 5000.0f;
+    s.lpfRes = 40.0f;
+
+    auto runSteady = [&](sdblast::BlastEngine& eng, int blocks)
+    {
+        std::vector<float> l(kBlock), r(kBlock);
+        double phase = 0.0;
+        float lastRms = 0.0f;
+        for (int b = 0; b < blocks; ++b)
+        {
+            for (int i = 0; i < kBlock; ++i)
+            {
+                const float v = 0.5f * static_cast<float>(std::sin(phase));
+                l[static_cast<size_t>(i)] = v;
+                r[static_cast<size_t>(i)] = v;
+                phase += 2.0 * 3.141592653589793 * 1000.0 / kSampleRate;
+            }
+            eng.process(l.data(), r.data(), kBlock);
+            for (int i = 0; i < kBlock; ++i)
+            {
+                CHECK(std::isfinite(l[static_cast<size_t>(i)]));
+                CHECK(std::isfinite(r[static_cast<size_t>(i)]));
+            }
+            lastRms = rmsOf(l, r);
+        }
+        return lastRms;
+    };
+
+    sdblast::BlastEngine engA;
+    engA.prepare(kSampleRate, kBlock);
+    engA.setSettings(s);
+    const float rmsFresh = runSteady(engA, 200);
+
+    sdblast::BlastEngine engB;
+    engB.prepare(kSampleRate, kBlock);
+    engB.setSettings(baseSettings());
+    runSteady(engB, 50);
+    engB.setSettings(s); // mid-stream change: smoothers + lerps run, then converge
+    const float rmsChanged = runSteady(engB, 200);
+
+    std::cout << "  steady RMS fresh=" << rmsFresh << " after-change=" << rmsChanged << "\n";
+    CHECK(std::abs(rmsFresh - rmsChanged) < 0.005f);
+    std::cout << "  [OK] smoother/coeff convergence reaches the snapped steady state\n";
 }
 } // namespace
 
@@ -550,6 +763,9 @@ int main()
     testSmoothLowDriveAndCharacterTone();
     testCeilingWithAutoGain();
     testParameterSmoothing();
+    testDcBlocker();
+    testAutoGainPreservedReset();
+    testCoeffAndSmootherConvergence();
     std::cout << "All BlastEngineTest checks PASSED.\n";
     return 0;
 }

@@ -351,6 +351,11 @@ void SDBlastAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
     osOutputGainSmoothed.reset(sampleRate, 0.010);
     osSmoothersPrimed = false;
 
+    bypassMixSmoothed.reset(sampleRate, 0.010);
+    bypassPrimed = false;
+    bypassResetDone = false;
+    bypassDryScratch.setSize(2, safeBlockSize);
+
     const size_t delayCap = static_cast<size_t>(safeBlockSize + 256);
     for (auto& chBuf : dryDelayBuffer)
         chBuf.assign(delayCap, 0.0f);
@@ -372,7 +377,60 @@ void SDBlastAudioProcessor::releaseResources()
     dryDelayWritePos = 0;
 }
 
-void SDBlastAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+juce::AudioProcessorParameter* SDBlastAudioProcessor::getBypassParameter() const
+{
+    return apvts.getParameter(paramBypass);
+}
+
+void SDBlastAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    processCommon(buffer, midi, false);
+}
+
+void SDBlastAudioProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    // Host bypass: run the same state machine as the internal
+    // bypass parameter, so the dry ring keeps being written (the
+    // Mix dry component is not stale on return), the output stays
+    // latency-aligned with the reported PDC, and the 10 ms
+    // crossfade applies in both directions.
+    processCommon(buffer, midi, true);
+}
+
+void SDBlastAudioProcessor::outputLatencyAlignedDry(juce::AudioBuffer<float>& buffer, int numSamples)
+{
+    const int latency = getLatencySamples();
+    const int bufLen = static_cast<int>(dryDelayBuffer[0].size());
+    if (latency <= 0 || bufLen < latency + 1)
+        return; // latency 0: the buffer already holds the dry input
+
+    // Keep outputting latency-aligned dry audio while bypassed so
+    // DAW PDC timing does not shift when toggling bypass at 2x/4x.
+    const int maxChunk = std::max(1, std::min(preparedBlockSize, bufLen - latency - 1));
+    for (int offset = 0; offset < numSamples; offset += maxChunk)
+    {
+        const int chunk = std::min(maxChunk, numSamples - offset);
+        const int startWrite = dryDelayWritePos;
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            float* bufPtr = buffer.getWritePointer(ch) + offset;
+            float* ring = dryDelayBuffer[static_cast<size_t>(ch)].data();
+            int wp = startWrite;
+            int rp = (startWrite - latency + bufLen) % bufLen;
+            for (int i = 0; i < chunk; ++i)
+            {
+                const float inSample = bufPtr[i];
+                ring[wp] = inSample;
+                bufPtr[i] = ring[rp];
+                if (++wp >= bufLen) wp = 0;
+                if (++rp >= bufLen) rp = 0;
+            }
+        }
+        dryDelayWritePos = (startWrite + chunk) % bufLen;
+    }
+}
+
+void SDBlastAudioProcessor::processCommon(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&, bool forceBypass)
 {
     juce::ScopedNoDenormals noDenormals;
 
@@ -409,54 +467,80 @@ void SDBlastAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     inPeakDb.store(inDb, std::memory_order_relaxed);
     updateAtomicMax(heldInPeakDb, inDb);
 
-    const bool bypass = pBypass->load(std::memory_order_relaxed) > 0.5f;
-    if (bypass)
+    // Bypass state machine (host bypass and the internal Bypass
+    // parameter share it). bypassMixSmoothed ramps 1 (active) <->
+    // 0 (bypassed) over 10 ms; the engine keeps running while the
+    // ramp moves so the fade blends a live wet signal with the
+    // latency-aligned dry signal. Only once the ramp has settled
+    // at 0 is the engine reset -- once, preserving the Auto-Gain
+    // correction, instead of every block (which restarted the
+    // correction from 0 dB on un-bypass).
+    const bool bypass = forceBypass || pBypass->load(std::memory_order_relaxed) > 0.5f;
+    const float bypassTarget = bypass ? 0.0f : 1.0f;
+    if (!bypassPrimed)
     {
-        engine.reset(); // clear filter / RMS state so un-bypassing is clean
-        const int latency = getLatencySamples();
-        const int bufLen = static_cast<int>(dryDelayBuffer[0].size());
-        if (latency > 0 && bufLen >= latency + 1)
+        bypassMixSmoothed.setCurrentAndTargetValue(bypassTarget);
+        bypassPrimed = true;
+    }
+    else
+    {
+        bypassMixSmoothed.setTargetValue(bypassTarget);
+    }
+
+    // Oversampling factor / latency handling runs even while
+    // bypassed, so changing the factor during bypass updates the
+    // reported latency and the dry-ring delay immediately instead
+    // of leaving the bypass output misaligned until un-bypass.
+    const int osChoice = static_cast<int>(pOversampling->load(std::memory_order_relaxed));
+    const int factor = (osChoice == 2) ? 4 : (osChoice == 1) ? 2 : 1;
+    if (factor != currentFactor)
+    {
+        currentFactor = factor;
+        engine.setSampleRate(getSampleRate() * static_cast<double>(factor));
+        const int latency = (factor == 1) ? 0
+            : (factor == 2) ? static_cast<int>(std::lround(oversampling2x.getLatencyInSamples()))
+                            : static_cast<int>(std::lround(oversampling4x.getLatencyInSamples()));
+        setLatencySamples(latency);
+        for (auto& chBuf : dryDelayBuffer)
+            std::fill(chBuf.begin(), chBuf.end(), 0.0f);
+        dryDelayWritePos = 0;
+        // Clear the polyphase IIR state of both oversamplers and the
+        // engine state: the engine now runs at a different rate, so
+        // its filter / envelope state no longer matches, and stale
+        // oversampler state would bleed into the first samples
+        // after switching back to a previously used factor. The
+        // Auto-Gain correction is preserved (it is rate-independent
+        // in dB), and the parameter smoothers snap to the current
+        // settings on the next block.
+        oversampling2x.reset();
+        oversampling4x.reset();
+        engine.resetPreservingAutoGain();
+        osSmoothersPrimed = false;
+        bypassResetDone = false;
+    }
+
+    const bool bypassSettled = !bypassMixSmoothed.isSmoothing()
+        && bypassMixSmoothed.getCurrentValue() == 0.0f;
+    if (bypassSettled)
+    {
+        if (!bypassResetDone)
         {
-            // Keep outputting latency-aligned dry audio while bypassed so
-            // DAW PDC timing does not shift when toggling bypass at 2x/4x.
-            // Same chunk bound as the active oversampling path
-            // (defensive consistency; the bypass path interleaves
-            // write/read per sample, so it cannot overrun today).
-            const int maxChunk = std::max(1, std::min(preparedBlockSize, bufLen - latency - 1));
-            for (int offset = 0; offset < numSamples; offset += maxChunk)
-            {
-                const int chunk = std::min(maxChunk, numSamples - offset);
-                const int startWrite = dryDelayWritePos;
-                for (int ch = 0; ch < 2; ++ch)
-                {
-                    float* bufPtr = buffer.getWritePointer(ch) + offset;
-                    float* ring = dryDelayBuffer[static_cast<size_t>(ch)].data();
-                    int wp = startWrite;
-                    int rp = (startWrite - latency + bufLen) % bufLen;
-                    for (int i = 0; i < chunk; ++i)
-                    {
-                        const float inSample = bufPtr[i];
-                        ring[wp] = inSample;
-                        bufPtr[i] = ring[rp];
-                        if (++wp >= bufLen) wp = 0;
-                        if (++rp >= bufLen) rp = 0;
-                    }
-                }
-                dryDelayWritePos = (startWrite + chunk) % bufLen;
-            }
+            engine.resetPreservingAutoGain();
+            oversampling2x.reset();
+            oversampling4x.reset();
+            osSmoothersPrimed = false;
+            bypassResetDone = true;
         }
-        else
-        {
-            for (auto& chBuf : dryDelayBuffer)
-                std::fill(chBuf.begin(), chBuf.end(), 0.0f);
-            dryDelayWritePos = 0;
-        }
+        outputLatencyAlignedDry(buffer, numSamples);
         outPeakDb.store(inDb, std::memory_order_relaxed);
         updateAtomicMax(heldOutPeakDb, inDb);
         grDb.store(0.0f, std::memory_order_relaxed);
-        autoGainDb.store(0.0f, std::memory_order_relaxed);
+        autoGainDb.store(engine.getAutoGainDb(), std::memory_order_relaxed);
         return;
     }
+    bypassResetDone = false;
+    const bool crossfading = bypassMixSmoothed.isSmoothing()
+        || bypassMixSmoothed.getCurrentValue() < 1.0f;
 
     const int character = static_cast<int>(pCharacter->load(std::memory_order_relaxed));
     const float macro = pMacro->load(std::memory_order_relaxed);
@@ -491,8 +575,7 @@ void SDBlastAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     settings.lpfRes = pLpfRes->load(std::memory_order_relaxed);
     settings.compAmount = effComp;
     settings.thick = pThick->load(std::memory_order_relaxed) > 0.5f;
-    const int osChoice = static_cast<int>(pOversampling->load(std::memory_order_relaxed));
-    settings.oversampling = (osChoice == 2) ? 4 : (osChoice == 1) ? 2 : 1;
+    settings.oversampling = factor;
     settings.autoGain = pAutoGain->load(std::memory_order_relaxed) > 0.5f;
     settings.safetyCeiling = static_cast<int>(pSafetyCeiling->load(std::memory_order_relaxed));
     settings.mix = pMix->load(std::memory_order_relaxed);
@@ -500,39 +583,37 @@ void SDBlastAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     settings.macroPreDrive = linkWarm.load(std::memory_order_relaxed)
                           || linkHard.load(std::memory_order_relaxed);
 
-    const int factor = settings.oversampling;
-    if (factor != currentFactor)
-    {
-        currentFactor = factor;
-        engine.setSampleRate(getSampleRate() * static_cast<double>(factor));
-        const int latency = (factor == 1) ? 0
-            : (factor == 2) ? static_cast<int>(std::lround(oversampling2x.getLatencyInSamples()))
-                            : static_cast<int>(std::lround(oversampling4x.getLatencyInSamples()));
-        setLatencySamples(latency);
-        for (auto& chBuf : dryDelayBuffer)
-            std::fill(chBuf.begin(), chBuf.end(), 0.0f);
-        dryDelayWritePos = 0;
-        // Clear the polyphase IIR state of both oversamplers and the
-        // engine state: the engine now runs at a different rate, so
-        // its filter / envelope / RMS state no longer matches, and
-        // stale oversampler state would bleed into the first samples
-        // after switching back to a previously used factor. The
-        // parameter smoothers snap to the current settings on the
-        // next block (engine reset / osSmoothersPrimed).
-        oversampling2x.reset();
-        oversampling4x.reset();
-        engine.reset();
-        osSmoothersPrimed = false;
-    }
-
     if (factor == 1)
     {
         engine.setSettings(settings);
         for (int offset = 0; offset < numSamples; offset += preparedBlockSize)
         {
             const int chunk = std::min(preparedBlockSize, numSamples - offset);
+            if (crossfading)
+            {
+                // Latency is 0 at 1x, so the bypass dry signal is
+                // this chunk's input; save it before the engine
+                // overwrites the buffer in place.
+                for (int ch = 0; ch < 2; ++ch)
+                    std::copy_n(buffer.getReadPointer(ch) + offset, chunk,
+                                bypassDryScratch.getWritePointer(ch));
+            }
             engine.process(buffer.getWritePointer(0) + offset,
                            buffer.getWritePointer(1) + offset, chunk);
+            if (crossfading)
+            {
+                float* outL = buffer.getWritePointer(0) + offset;
+                float* outR = buffer.getWritePointer(1) + offset;
+                const float* dryL = bypassDryScratch.getReadPointer(0);
+                const float* dryR = bypassDryScratch.getReadPointer(1);
+                for (int i = 0; i < chunk; ++i)
+                {
+                    const float wetGain = bypassMixSmoothed.getNextValue();
+                    const float dryGain = 1.0f - wetGain;
+                    outL[i] = outL[i] * wetGain + dryL[i] * dryGain;
+                    outR[i] = outR[i] * wetGain + dryR[i] * dryGain;
+                }
+            }
         }
     }
     else
@@ -616,8 +697,20 @@ void SDBlastAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
                 const float mixProportion = osMixSmoothed.getNextValue();
                 const float dryProportion = 1.0f - mixProportion;
                 const float outputGain = osOutputGainSmoothed.getNextValue();
-                outL[i] = (ringL[rp] * dryProportion + outL[i] * mixProportion) * outputGain;
-                outR[i] = (ringR[rp] * dryProportion + outR[i] * mixProportion) * outputGain;
+                float wetL = (ringL[rp] * dryProportion + outL[i] * mixProportion) * outputGain;
+                float wetR = (ringR[rp] * dryProportion + outR[i] * mixProportion) * outputGain;
+                if (crossfading)
+                {
+                    // Bypass fade against the raw latency-aligned
+                    // dry signal (no Mix / Output applied, matching
+                    // the settled-bypass output).
+                    const float wetGain = bypassMixSmoothed.getNextValue();
+                    const float dryGain = 1.0f - wetGain;
+                    wetL = wetL * wetGain + ringL[rp] * dryGain;
+                    wetR = wetR * wetGain + ringR[rp] * dryGain;
+                }
+                outL[i] = wetL;
+                outR[i] = wetR;
                 if (++rp >= bufLen) rp = 0;
             }
         }

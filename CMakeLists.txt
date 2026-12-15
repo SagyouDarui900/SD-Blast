@@ -63,6 +63,7 @@ target_link_libraries(SD-Blast PRIVATE
     juce::juce_dsp
     juce::juce_gui_basics
     juce::juce_gui_extra
+    juce::juce_recommended_lto_flags
 )
 
 # ------------------------------------------------------------------------------

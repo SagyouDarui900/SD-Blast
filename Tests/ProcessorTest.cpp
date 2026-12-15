@@ -494,29 +494,48 @@ void testStateSaveRestore()
 
 void testNonFiniteInputGuard()
 {
-    SDBlastAudioProcessor proc;
-    proc.prepareToPlay(kSampleRate, 512);
-    setCleanDefaults(proc);
-    setParam(proc, "warm_drive", 50.0f);
-
-    juce::AudioBuffer<float> buffer(2, 512);
-    juce::MidiBuffer midi;
-    for (int i = 0; i < 512; ++i)
+    // Non-finite samples must behave exactly as if they were 0:
+    // compare against a reference run whose input has 0 at the
+    // same positions. (The previous version asserted the output
+    // at those positions is ~0 for a constant 0.5 input; with the
+    // Wet-path DC blocker a silenced sample inside a DC signal
+    // correctly produces a step transient, so output==0 is no
+    // longer the right expectation. Guard equivalence is.)
+    auto runWith = [](bool poison)
     {
-        buffer.setSample(0, i, 0.5f);
-        buffer.setSample(1, i, 0.5f);
-    }
-    buffer.setSample(0, 10, std::numeric_limits<float>::quiet_NaN());
-    buffer.setSample(1, 100, std::numeric_limits<float>::quiet_NaN());
-    buffer.setSample(0, 200, -std::numeric_limits<float>::infinity());
-
-    proc.processBlock(buffer, midi);
-
+        SDBlastAudioProcessor proc;
+        proc.prepareToPlay(kSampleRate, 512);
+        setCleanDefaults(proc);
+        setParam(proc, "warm_drive", 50.0f);
+        juce::AudioBuffer<float> buffer(2, 512);
+        juce::MidiBuffer midi;
+        fillSine(buffer, 0.5f, 1000.0);
+        if (poison)
+        {
+            buffer.setSample(0, 10, std::numeric_limits<float>::quiet_NaN());
+            buffer.setSample(1, 100, std::numeric_limits<float>::quiet_NaN());
+            buffer.setSample(0, 200, -std::numeric_limits<float>::infinity());
+        }
+        else
+        {
+            buffer.setSample(0, 10, 0.0f);
+            buffer.setSample(1, 100, 0.0f);
+            buffer.setSample(0, 200, 0.0f);
+        }
+        proc.processBlock(buffer, midi);
+        return buffer;
+    };
+    const auto poisoned = runWith(true);
+    const auto reference = runWith(false);
+    float maxDiff = 0.0f;
     for (int ch = 0; ch < 2; ++ch)
         for (int i = 0; i < 512; ++i)
-            CHECK(std::isfinite(buffer.getSample(ch, i)));
-    checkNear(buffer.getSample(0, 10), 0.0f, 0.001f, "NaN input silenced");
-    checkNear(buffer.getSample(0, 200), 0.0f, 0.001f, "inf input silenced");
+        {
+            CHECK(std::isfinite(poisoned.getSample(ch, i)));
+            maxDiff = std::max(maxDiff, std::abs(poisoned.getSample(ch, i) - reference.getSample(ch, i)));
+        }
+    std::cout << "  non-finite guard equivalence max diff: " << maxDiff << "\n";
+    CHECK(maxDiff < 1e-6f);
 
     std::cout << "  [OK] non-finite input guard\n";
 }
@@ -724,6 +743,180 @@ void testLinkWatchAndAbSlots()
 
     std::cout << "  [OK] processor link watch, link state save/restore, A/B slots\n";
 }
+void testHostBypassPdcAndCrossfade()
+{
+    // getBypassParameter must expose the APVTS bypass parameter so
+    // the host bypass and the plugin Bypass button stay in sync.
+    {
+        SDBlastAudioProcessor proc;
+        CHECK(proc.getBypassParameter() != nullptr);
+        CHECK(proc.getBypassParameter() == proc.getAPVTS().getParameter("bypass"));
+    }
+
+    // Host bypass (processBlockBypassed) at 2x must stay aligned
+    // with the reported latency, exactly like the internal bypass.
+    {
+        SDBlastAudioProcessor proc;
+        proc.prepareToPlay(kSampleRate, 512);
+        setCleanDefaults(proc);
+        setParam(proc, "oversampling", 1.0f); // 2x
+        setParam(proc, "warm_drive", 100.0f);
+        juce::AudioBuffer<float> warmup(2, 512);
+        warmup.clear();
+        juce::MidiBuffer midi;
+        proc.processBlock(warmup, midi);
+        const int latency = proc.getLatencySamples();
+        CHECK(latency == 4);
+
+        juce::AudioBuffer<float> buffer(2, 512);
+        std::vector<float> inHist, outHist;
+        double phase = 0.0;
+        for (int b = 0; b < 4; ++b)
+        {
+            fillSinePhase(buffer, 0.5f, 1000.0, phase);
+            for (int i = 0; i < 512; ++i)
+                inHist.push_back(buffer.getSample(0, i));
+            proc.processBlockBypassed(buffer, midi);
+            for (int i = 0; i < 512; ++i)
+                outHist.push_back(buffer.getSample(0, i));
+        }
+        // The 10 ms crossfade (441 samples) has settled by sample
+        // 1024; from there the host-bypass output must equal the
+        // input delayed by the reported latency.
+        float maxDiff = 0.0f;
+        for (size_t n = 1024; n < outHist.size(); ++n)
+            maxDiff = std::max(maxDiff, std::abs(outHist[n] - inHist[n - static_cast<size_t>(latency)]));
+        std::cout << "  host bypass 2x latency alignment max residual: " << maxDiff << "\n";
+        CHECK(maxDiff < 1e-6f);
+    }
+
+    // Bypass toggle must crossfade over ~10 ms instead of
+    // switching instantly: shortly after toggling, the output is
+    // still close to the wet signal (far from dry); after the
+    // ramp it equals the delayed dry signal.
+    {
+        SDBlastAudioProcessor proc;
+        proc.prepareToPlay(kSampleRate, 512);
+        setCleanDefaults(proc);
+        setParam(proc, "oversampling", 1.0f); // 2x
+        setParam(proc, "hard_drive", 100.0f);
+        setParam(proc, "warm_drive", 100.0f);
+        juce::AudioBuffer<float> buffer(2, 512);
+        juce::MidiBuffer midi;
+        double phase = 0.0;
+        for (int b = 0; b < 8; ++b)
+        {
+            fillSinePhase(buffer, 0.5f, 1000.0, phase);
+            proc.processBlock(buffer, midi);
+        }
+        const int latency = proc.getLatencySamples();
+        setParam(proc, "bypass", 1.0f);
+        std::vector<float> inHist, outHist;
+        // Rebuild a continuous input history from the toggle point:
+        // sample 20 of the transition must still be mostly wet.
+        for (int b = 0; b < 4; ++b)
+        {
+            fillSinePhase(buffer, 0.5f, 1000.0, phase);
+            for (int i = 0; i < 512; ++i)
+                inHist.push_back(buffer.getSample(0, i));
+            proc.processBlock(buffer, midi);
+            for (int i = 0; i < 512; ++i)
+                outHist.push_back(buffer.getSample(0, i));
+        }
+        const float earlyDiff = std::abs(outHist[20] - inHist[20 - static_cast<size_t>(latency)]);
+        float lateDiff = 0.0f;
+        for (size_t n = 1024; n < outHist.size(); ++n)
+            lateDiff = std::max(lateDiff, std::abs(outHist[n] - inHist[n - static_cast<size_t>(latency)]));
+        std::cout << "  bypass crossfade: |out-dry| at sample 20 = " << earlyDiff
+                  << ", settled max = " << lateDiff << "\n";
+        CHECK(earlyDiff > 0.01f);   // not an instant switch to dry
+        CHECK(lateDiff < 1e-6f);    // fully dry after the ramp
+    }
+
+    // The dry ring keeps being written during host bypass, so
+    // returning to active with Mix 0% nulls immediately after the
+    // crossfade (a stale ring would emit old-phase dry samples).
+    {
+        SDBlastAudioProcessor proc;
+        proc.prepareToPlay(kSampleRate, 512);
+        setCleanDefaults(proc);
+        setParam(proc, "oversampling", 1.0f); // 2x
+        setParam(proc, "warm_drive", 100.0f);
+        setParam(proc, "mix", 0.0f);
+        juce::AudioBuffer<float> buffer(2, 512);
+        juce::MidiBuffer midi;
+        double phase = 0.0;
+        std::vector<float> inHist;
+        auto runBlocks = [&](int blocks, bool hostBypass)
+        {
+            std::vector<float> out;
+            for (int b = 0; b < blocks; ++b)
+            {
+                fillSinePhase(buffer, 0.5f, 1000.0, phase);
+                for (int i = 0; i < 512; ++i)
+                    inHist.push_back(buffer.getSample(0, i));
+                if (hostBypass)
+                    proc.processBlockBypassed(buffer, midi);
+                else
+                    proc.processBlock(buffer, midi);
+                for (int i = 0; i < 512; ++i)
+                    out.push_back(buffer.getSample(0, i));
+            }
+            return out;
+        };
+        runBlocks(4, false);
+        runBlocks(4, true);
+        const auto outAfter = runBlocks(4, false);
+        const int latency = proc.getLatencySamples();
+        const size_t outBase = inHist.size() - outAfter.size();
+        float maxDiff = 0.0f;
+        for (size_t n = 512; n < outAfter.size(); ++n)
+            maxDiff = std::max(maxDiff, std::abs(outAfter[n]
+                - inHist[outBase + n - static_cast<size_t>(latency)]));
+        std::cout << "  Mix 0% after host bypass: max residual " << maxDiff << "\n";
+        CHECK(maxDiff < 3.16e-5f);
+    }
+    std::cout << "  [OK] host bypass PDC, 10 ms crossfade, dry ring freshness\n";
+}
+void testAutoGainPreservedThroughBypass()
+{
+    // The Auto-Gain correction must survive a bypass period
+    // instead of restarting from 0 dB on un-bypass.
+    SDBlastAudioProcessor proc;
+    proc.prepareToPlay(kSampleRate, 512);
+    setCleanDefaults(proc);
+    setParam(proc, "warm_drive", 100.0f);
+    setParam(proc, "auto_gain", 1.0f);
+    juce::AudioBuffer<float> buffer(2, 512);
+    juce::MidiBuffer midi;
+    for (int b = 0; b < 260; ++b)
+    {
+        fillSine(buffer, 0.1f, 440.0);
+        proc.processBlock(buffer, midi);
+    }
+    const float convergedDb = proc.getAutoGainDb();
+    std::cout << "  Auto-Gain converged: " << convergedDb << " dB\n";
+    CHECK(std::abs(convergedDb) > 1.0f);
+
+    setParam(proc, "bypass", 1.0f);
+    for (int b = 0; b < 50; ++b)
+    {
+        fillSine(buffer, 0.1f, 440.0);
+        proc.processBlock(buffer, midi);
+    }
+    std::cout << "  Auto-Gain during bypass: " << proc.getAutoGainDb() << " dB\n";
+    checkNear(proc.getAutoGainDb(), convergedDb, 0.5f, "Auto-Gain held during bypass");
+
+    setParam(proc, "bypass", 0.0f);
+    for (int b = 0; b < 2; ++b)
+    {
+        fillSine(buffer, 0.1f, 440.0);
+        proc.processBlock(buffer, midi);
+    }
+    std::cout << "  Auto-Gain 2 blocks after un-bypass: " << proc.getAutoGainDb() << " dB\n";
+    CHECK(std::abs(proc.getAutoGainDb() - convergedDb) < 1.0f);
+    std::cout << "  [OK] Auto-Gain correction preserved through bypass\n";
+}
 } // namespace
 
 int main()
@@ -746,6 +939,8 @@ int main()
     testEditorLayoutAndRestore();
     testBypassLatencyAndLargeBlock();
     testLinkWatchAndAbSlots();
+    testHostBypassPdcAndCrossfade();
+    testAutoGainPreservedThroughBypass();
 
     std::cout << "All ProcessorTest checks PASSED.\n";
     return 0;
