@@ -40,6 +40,7 @@ target_sources(SD-Blast PRIVATE
     Source/PluginEditor.h
     Source/PluginEditor.cpp
     Source/BlastEngine.h
+    Source/ui/SDCommonUI.h
     Source/ui/RetroLookAndFeel.h
     Source/ui/BlastVisualizer.h
 )
@@ -89,6 +90,7 @@ target_sources(ProcessorTest PRIVATE
     Source/PluginProcessor.h
     Source/PluginEditor.cpp
     Source/PluginEditor.h
+    Source/ui/SDCommonUI.h
     Source/ui/BlastVisualizer.h
 )
 

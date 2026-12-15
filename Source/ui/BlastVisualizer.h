@@ -143,12 +143,57 @@ public:
         if (content.getWidth() <= 20.0f || content.getHeight() <= 20.0f)
             return;
 
+        // Frame stroke width and edge snapping: frames are stroked
+        // on rectangles whose edges are snapped with snapForWidth,
+        // so axis-aligned frame lines sit on pixel centres or
+        // boundaries according to the actual scaled width. The
+        // cached curve paths are rebuilt from the same snapped
+        // rectangles, so paths and frames stay aligned.
+        const float subW = sd::ui::strokeWidth(sd::ui::kLineSub, sc);
+        auto snapRectEdges = [subW](juce::Rectangle<float> r)
+        {
+            r.setX(sd::ui::snapForWidth(r.getX(), subW));
+            r.setY(sd::ui::snapForWidth(r.getY(), subW));
+            r.setRight(sd::ui::snapForWidth(r.getRight(), subW));
+            r.setBottom(sd::ui::snapForWidth(r.getBottom(), subW));
+            return r;
+        };
+        auto strokeFrame = [&g, subW](juce::Rectangle<float> r)
+        {
+            // Inset by half the stroke width before snapping so
+            // the whole frame stays inside the rectangle (the
+            // former drawRect semantics). Snapping the raw edges
+            // would centre the line on the edge and clip half of
+            // it; at small scales snapOdd(0) = -0.5 would nearly
+            // erase the left and top edges.
+            r = r.reduced(subW * 0.5f);
+            r.setX(sd::ui::snapForWidth(r.getX(), subW));
+            r.setY(sd::ui::snapForWidth(r.getY(), subW));
+            r.setRight(sd::ui::snapForWidth(r.getRight(), subW));
+            r.setBottom(sd::ui::snapForWidth(r.getBottom(), subW));
+            juce::Path frame;
+            frame.addRectangle(r);
+            g.strokePath(frame, sd::ui::decorStroke(subW));
+        };
+
+        // Background grid hairlines (centre cross, identity
+        // diagonal, dB lines, sub-protect marker) are drawn as
+        // exactly one physical pixel: width 1.0f / renderScale
+        // with the line centre snapped in physical pixel space.
+        // They do not follow the kLineSub hierarchy.
+        const float renderScale = juce::Component::getApproximateScaleFactorForComponent(this);
+        const float hairW = 1.0f / juce::jmax(0.1f, renderScale);
+        auto snapHairline = [hairW, renderScale](float v)
+        {
+            return sd::ui::snapForWidthScaled(v, hairW, renderScale);
+        };
+
         const float gap = 8.0f * sx;
         const float curveW = std::floor(content.getWidth() * 0.36f);
-        const auto curveRect = juce::Rectangle<float>(content.getX(), content.getY(), curveW, content.getHeight());
-        const auto toneRect  = juce::Rectangle<float>(curveRect.getRight() + gap, content.getY(),
-                                                      content.getRight() - (curveRect.getRight() + gap),
-                                                      content.getHeight());
+        auto curveRect = snapRectEdges(juce::Rectangle<float>(content.getX(), content.getY(), curveW, content.getHeight()));
+        auto toneRect  = snapRectEdges(juce::Rectangle<float>(curveRect.getRight() + gap, content.getY(),
+                                                              content.getRight() - (curveRect.getRight() + gap),
+                                                              content.getHeight()));
 
         if (curvePathDirty)
             rebuildCurvePath(curveRect);
@@ -159,12 +204,18 @@ public:
         // corners, with a 3.0 px via just outside each corner. The marks
         // sit on the frame, clear of the curves and labels.
         {
-            const float cx0 = content.getX(), cy0 = content.getY();
-            const float cx1 = content.getRight(), cy1 = content.getBottom();
+            // Snap the content corners; the 45-degree chamfer
+            // endpoints derive from the snapped corners with equal
+            // offsets, so dx == dy holds, and the vias follow the
+            // snapped corners.
+            const float cx0 = sd::ui::snapForWidth(content.getX(), subW);
+            const float cy0 = sd::ui::snapForWidth(content.getY(), subW);
+            const float cx1 = sd::ui::snapForWidth(content.getRight(), subW);
+            const float cy1 = sd::ui::snapForWidth(content.getBottom(), subW);
             g.setColour(pal.borderLine);
             auto chamfer = [&](float x0, float y0, float x1, float y1, float vx, float vy)
             {
-                g.drawLine(x0, y0, x1, y1, 1.0f * sc);
+                g.drawLine(x0, y0, x1, y1, subW);
                 g.fillEllipse(vx - 1.5f * sc, vy - 1.5f * sc, 3.0f * sc, 3.0f * sc);
             };
             chamfer(cx0 + 7.0f * sc, cy0, cx0, cy0 + 7.0f * sc, cx0 - 3.0f * sc, cy0 - 5.0f * sc);
@@ -178,13 +229,15 @@ public:
         // --- Left Pane: Waveshaper Transfer Curve ---
         {
             g.setColour(pal.subDecor);
-            g.drawRect(curveRect, 1.0f * sc);
-            g.drawHorizontalLine(static_cast<int>(curveRect.getCentreY()), curveRect.getX(), curveRect.getRight());
-            g.drawVerticalLine(static_cast<int>(curveRect.getCentreX()), curveRect.getY(), curveRect.getBottom());
-            g.drawLine(curveRect.getX(), curveRect.getBottom(), curveRect.getRight(), curveRect.getY(), 1.0f * sc);
+            strokeFrame(curveRect);
+            const float centreY = snapHairline(curveRect.getCentreY());
+            g.drawLine(curveRect.getX(), centreY, curveRect.getRight(), centreY, hairW);
+            const float centreX = snapHairline(curveRect.getCentreX());
+            g.drawLine(centreX, curveRect.getY(), centreX, curveRect.getBottom(), hairW);
+            g.drawLine(curveRect.getX(), curveRect.getBottom(), curveRect.getRight(), curveRect.getY(), hairW);
 
             g.setColour(pal.mainAccent.withMultipliedAlpha(alphaDim));
-            g.strokePath(cachedCurvePath, juce::PathStrokeType(2.0f * sc));
+            g.strokePath(cachedCurvePath, sd::ui::strokeType(sd::ui::kLineMain, sc));
 
             // Active input amplitude ball along transfer curve.
             if (!cachedBypassed && smoothInDb > -60.0f)
@@ -211,31 +264,31 @@ public:
         // --- Right Pane: Tone / Filter Response + Meters ---
         {
             const float meterBarH = 14.0f * sy;
-            const auto plotRect = toneRect.withTrimmedBottom(meterBarH + 4.0f * sy);
+            const auto plotRect = snapRectEdges(toneRect.withTrimmedBottom(meterBarH + 4.0f * sy));
             const auto meterRect = juce::Rectangle<float>(toneRect.getX(), plotRect.getBottom() + 4.0f * sy,
                                                           toneRect.getWidth(), meterBarH);
 
             // Horizontal 0 dB & -12 dB lines
             g.setColour(pal.subDecor);
-            g.drawRect(plotRect, 1.0f * sc);
-            const float y0 = plotRect.getY() + plotRect.getHeight() * 0.25f;
-            const float y12 = plotRect.getY() + plotRect.getHeight() * 0.625f;
-            g.drawHorizontalLine(static_cast<int>(y0), plotRect.getX(), plotRect.getRight());
-            g.drawHorizontalLine(static_cast<int>(y12), plotRect.getX(), plotRect.getRight());
+            strokeFrame(plotRect);
+            const float y0 = snapHairline(plotRect.getY() + plotRect.getHeight() * 0.25f);
+            const float y12 = snapHairline(plotRect.getY() + plotRect.getHeight() * 0.625f);
+            g.drawLine(plotRect.getX(), y0, plotRect.getRight(), y0, hairW);
+            g.drawLine(plotRect.getX(), y12, plotRect.getRight(), y12, hairW);
 
             // Sub-protect vertical marker
             if (cachedSubProt)
             {
-                const float subX = freqToX(cachedSubBypass, plotRect);
+                const float subX = snapHairline(freqToX(cachedSubBypass, plotRect));
                 g.setColour(pal.textDisabled);
-                g.drawVerticalLine(static_cast<int>(subX), plotRect.getY(), plotRect.getBottom());
+                g.drawLine(subX, plotRect.getY(), subX, plotRect.getBottom(), hairW);
             }
 
             // Frequency response curve
             g.setColour(pal.mainAccent.withMultipliedAlpha(0.22f * alphaDim));
             g.fillPath(cachedToneFillPath);
             g.setColour(pal.mainAccent.withMultipliedAlpha(alphaDim));
-            g.strokePath(cachedToneStrokePath, juce::PathStrokeType(2.0f * sc));
+            g.strokePath(cachedToneStrokePath, sd::ui::strokeType(sd::ui::kLineMain, sc));
 
             g.setColour(pal.textDisabled);
             g.setFont(lookAndFeel.monoFontPhysical(9.5f * sc));
@@ -250,13 +303,17 @@ public:
             const float thirdW = (meterRect.getWidth() - 8.0f * sx) / 3.0f;
             auto drawMiniBar = [&](juce::Rectangle<float> r, const char* tag, float norm, juce::Colour col)
             {
+                r = snapRectEdges(r);
                 g.setColour(pal.subDecor);
-                g.drawRect(r, 1.0f * sc);
-                const float fillW = juce::jlimit(0.0f, 1.0f, norm) * (r.getWidth() - 2.0f * sc);
+                strokeFrame(r);
+                // The fill starts at the frame's inner edge (the
+                // frame now sits fully inside the rectangle, so
+                // the inset is the full frame width).
+                const float fillW = juce::jlimit(0.0f, 1.0f, norm) * (r.getWidth() - 2.0f * subW);
                 if (fillW > 0.5f)
                 {
                     g.setColour(col.withMultipliedAlpha(alphaDim));
-                    g.fillRect(r.getX() + 1.0f * sc, r.getY() + 1.0f * sc, fillW, r.getHeight() - 2.0f * sc);
+                    g.fillRect(r.getX() + subW, r.getY() + subW, fillW, r.getHeight() - 2.0f * subW);
                 }
                 g.setColour(pal.textMain);
                 g.setFont(lookAndFeel.monoFontPhysical(9.0f * sc));
@@ -350,7 +407,15 @@ private:
         // Same trim as paint(): meterBarH (14 * sy) + 4 * sy gap,
         // with sy from the visualizer height (base 158).
         const float sy = static_cast<float>(getHeight()) / 158.0f;
-        const auto plotRect = toneRect.withTrimmedBottom(14.0f * sy + 4.0f * sy);
+        const float sc = juce::jmin(static_cast<float>(getWidth()) / 556.0f, sy);
+        const float subW = sd::ui::strokeWidth(sd::ui::kLineSub, sc);
+        auto plotRect = toneRect.withTrimmedBottom(14.0f * sy + 4.0f * sy);
+        // Same edge snapping as paint(), so the cached path aligns
+        // with the stroked frame.
+        plotRect.setX(sd::ui::snapForWidth(plotRect.getX(), subW));
+        plotRect.setY(sd::ui::snapForWidth(plotRect.getY(), subW));
+        plotRect.setRight(sd::ui::snapForWidth(plotRect.getRight(), subW));
+        plotRect.setBottom(sd::ui::snapForWidth(plotRect.getBottom(), subW));
         cachedToneStrokePath.clear();
         cachedToneFillPath.clear();
         if (plotRect.getWidth() <= 4.0f || plotRect.getHeight() <= 4.0f)

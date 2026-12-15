@@ -7,28 +7,14 @@
 // sidebar with honeycomb decor, rotary knobs (RetroSlider) in three
 // sections, waveform + GR visualizer on top. The DSP, parameters,
 // Macro link behaviour and presets are unchanged from the bar-slider
-// editor. The palette is the fixed Light / Orange palette shared
-// with SD-EQ; there is no theme switch.
+// editor. The palette, decoration helpers and knob drawing come
+// from the shared SDCommonUI.h (sd::ui); there is no theme switch.
 
 namespace
 {
 constexpr int kBaseWidth  = 720;
 constexpr int kBaseHeight = 500;
 constexpr int kVisHeight  = 158;
-
-// Chamfered rectangle: top-right corner cut at 45 degrees (Y2K header
-// shape, same as SD-EQ).
-void drawChamferedRect(juce::Graphics& g, float x, float y, float w, float h, float ch)
-{
-    juce::Path p;
-    p.startNewSubPath(x, y);
-    p.lineTo(x + w - ch, y);
-    p.lineTo(x + w, y + ch);
-    p.lineTo(x + w, y + h);
-    p.lineTo(x, y + h);
-    p.closeSubPath();
-    g.fillPath(p);
-}
 
 double parseStandardUnitValue(const juce::String& text)
 {
@@ -292,7 +278,11 @@ void SDBlastAudioProcessorEditor::setupKnob(LabeledKnob& knob, const juce::Strin
                                             std::function<double(const juce::String&)> textParser)
 {
     knob.slider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
-    knob.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 78, 17);
+    // 270-degree sweep, matching sd::ui::drawKnob (was the JUCE
+    // default 288 degrees; the drag sensitivity scales with the
+    // sweep, 270/288).
+    knob.slider.setRotaryParameters(sd::ui::kKnobStartAngle, sd::ui::kKnobEndAngle, true);
+    knob.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 74, 16);
     knob.slider.setComponentID(paramId);
     addAndMakeVisible(knob.slider);
     // Right-click host parameter menu is opened from the editor's
@@ -402,94 +392,121 @@ void SDBlastAudioProcessorEditor::rebuildSidebarDecorPath()
     // base-resolution (720x500) pixels, multiplied by sc.
     const float sc = juce::jmin(static_cast<float>(getWidth()) / static_cast<float>(kBaseWidth),
                                 static_cast<float>(getHeight()) / static_cast<float>(kBaseHeight));
-    namespace decor = sdblast::decor;
     auto S = [sc](float v) { return v * sc; };
+
+    // Stroke widths this path set is drawn with (paint() uses the
+    // same values); snap parity is chosen from these actual scaled
+    // widths via snapForWidth.
+    const float mainW = sd::ui::strokeWidth(sd::ui::kLineMain, sc);
+    const float midW  = sd::ui::strokeWidth(sd::ui::kLineMid, sc);
+    const float subW  = sd::ui::strokeWidth(sd::ui::kLineSub, sc);
 
     // --- Zone A: honeycomb accent + two parallel 45-degree lines with
     // a diode symbol (triangle + bar) in series on each vertical run
     // and a terminal pad at the end of the main run. The main line is
-    // 2.0 px, the auxiliary line 1.0 px, spaced 3.5 px apart with
-    // kTan22_5 vertex shifts. The spec tag ends at x = 140; the
+    // kLineMain, the auxiliary line kLineSub, spaced 3.5 px apart
+    // with kTan22_5 vertex shifts. The spec tag ends at x = 140; the
     // nearest diode edge is at x = 150.5, 10.5 px clear of the tag.
     {
-        decor::addHexagon(decorSubFillPath, S(140.0f), S(26.0f), S(10.0f));
-        decor::addHexagon(decorAuxStrokePath, S(140.0f), S(26.0f), S(10.0f));
-        decor::addHexagon(decorAuxStrokePath, S(140.0f), S(26.0f), S(6.0f));
-        decor::addHexagon(decorAuxStrokePath, S(124.0f), S(18.0f), S(5.5f));
+        sd::ui::addHexagon(decorSubFillPath, S(140.0f), S(26.0f), S(10.0f));
+        sd::ui::addHexagon(decorAuxStrokePath, S(140.0f), S(26.0f), S(10.0f));
+        sd::ui::addHexagon(decorAuxStrokePath, S(140.0f), S(26.0f), S(6.0f));
+        sd::ui::addHexagon(decorAuxStrokePath, S(124.0f), S(18.0f), S(5.5f));
 
-        // Main line: horizontal y = 8 (snapEven), 45-degree bend,
-        // vertical x = 157 (snapEven).
-        decorMainStrokePath.startNewSubPath(S(118.0f), decor::snapEven(S(8.0f)));
-        decorMainStrokePath.lineTo(S(149.0f), decor::snapEven(S(8.0f)));
-        decorMainStrokePath.lineTo(decor::snapEven(S(157.0f)), S(16.0f));
-        decorMainStrokePath.lineTo(decor::snapEven(S(157.0f)), S(124.0f));
+        // Main line: horizontal y = 8, 45-degree bend, vertical
+        // x = 157. The horizontal run Y and the vertical run X are
+        // snapped with snapForWidth; the bend endpoint takes the
+        // snapped X and a Y derived from the snapped run, so the
+        // diagonal keeps dx == dy (rise 8 px).
+        const float mainY = sd::ui::snapForWidth(S(8.0f), mainW);
+        const float mainX = sd::ui::snapForWidth(S(157.0f), mainW);
+        const float mainBendY = mainY + (mainX - S(149.0f));
+        decorMainStrokePath.startNewSubPath(S(118.0f), mainY);
+        decorMainStrokePath.lineTo(S(149.0f), mainY);
+        decorMainStrokePath.lineTo(mainX, mainBendY);
+        decorMainStrokePath.lineTo(mainX, S(124.0f));
 
-        // Auxiliary line, offset 3.5 px inward: horizontal y = 11.5
-        // (snapOdd), bend vertices shifted by kTan22_5 * 3.5 = 1.45,
-        // vertical x = 153.5 (snapOdd).
-        const float shift = decor::kTan22_5 * 3.5f;
-        decorAuxStrokePath.startNewSubPath(S(118.0f), decor::snapOdd(S(11.5f)));
-        decorAuxStrokePath.lineTo(S(149.0f - shift), decor::snapOdd(S(11.5f)));
-        decorAuxStrokePath.lineTo(decor::snapOdd(S(153.5f)), S(16.0f + shift));
-        decorAuxStrokePath.lineTo(decor::snapOdd(S(153.5f)), S(124.0f));
+        // Auxiliary line, offset 3.5 px inward: horizontal y = 11.5,
+        // bend vertices shifted by kTan22_5 * 3.5 = 1.45, vertical
+        // x = 153.5. Same snap treatment as the main line.
+        const float shift = sd::ui::kTan22_5 * 3.5f;
+        const float auxY = sd::ui::snapForWidth(S(11.5f), subW);
+        const float auxX = sd::ui::snapForWidth(S(153.5f), subW);
+        const float auxBendX0 = S(149.0f - shift);
+        const float auxBendY = auxY + (auxX - auxBendX0);
+        decorAuxStrokePath.startNewSubPath(S(118.0f), auxY);
+        decorAuxStrokePath.lineTo(auxBendX0, auxY);
+        decorAuxStrokePath.lineTo(auxX, auxBendY);
+        decorAuxStrokePath.lineTo(auxX, S(124.0f));
 
-        // Diode symbols on the vertical runs (1.5 px mid stroke).
-        // Main run x = 157, half-width 4.5: x = 152.5..161.5.
-        decorMidStrokePath.startNewSubPath(S(152.5f), S(42.0f));
-        decorMidStrokePath.lineTo(S(161.5f), S(42.0f));
-        decorMidStrokePath.lineTo(S(157.0f), S(54.0f));
+        // Diode symbols centred on the snapped vertical runs
+        // (kLineMid stroke). The horizontal bar Y coordinates are
+        // snapped; the triangle apex sits on the lower bar.
+        // Main run, half-width 4.5.
+        const float mainBarTop = sd::ui::snapForWidth(S(42.0f), midW);
+        const float mainBarBot = sd::ui::snapForWidth(S(54.0f), midW);
+        decorMidStrokePath.startNewSubPath(mainX - S(4.5f), mainBarTop);
+        decorMidStrokePath.lineTo(mainX + S(4.5f), mainBarTop);
+        decorMidStrokePath.lineTo(mainX, mainBarBot);
         decorMidStrokePath.closeSubPath();
-        decorMidStrokePath.startNewSubPath(S(152.5f), S(54.0f));
-        decorMidStrokePath.lineTo(S(161.5f), S(54.0f));
-        // Auxiliary run x = 153.5, half-width 3.0: x = 150.5..156.5.
-        decorMidStrokePath.startNewSubPath(S(150.5f), S(64.0f));
-        decorMidStrokePath.lineTo(S(156.5f), S(64.0f));
-        decorMidStrokePath.lineTo(S(153.5f), S(73.0f));
+        decorMidStrokePath.startNewSubPath(mainX - S(4.5f), mainBarBot);
+        decorMidStrokePath.lineTo(mainX + S(4.5f), mainBarBot);
+        // Auxiliary run, half-width 3.0.
+        const float auxBarTop = sd::ui::snapForWidth(S(64.0f), midW);
+        const float auxBarBot = sd::ui::snapForWidth(S(73.0f), midW);
+        decorMidStrokePath.startNewSubPath(auxX - S(3.0f), auxBarTop);
+        decorMidStrokePath.lineTo(auxX + S(3.0f), auxBarTop);
+        decorMidStrokePath.lineTo(auxX, auxBarBot);
         decorMidStrokePath.closeSubPath();
-        decorMidStrokePath.startNewSubPath(S(150.5f), S(73.0f));
-        decorMidStrokePath.lineTo(S(156.5f), S(73.0f));
+        decorMidStrokePath.startNewSubPath(auxX - S(3.0f), auxBarBot);
+        decorMidStrokePath.lineTo(auxX + S(3.0f), auxBarBot);
 
         // Terminal pad at the end of the main run, via at the end of
-        // the auxiliary run.
-        decorAuxStrokePath.addRectangle(S(153.0f), S(118.0f), S(8.0f), S(10.0f));
-        decorLightFillPath.addEllipse(S(153.5f - 1.8f), S(124.0f - 1.8f), S(3.6f), S(3.6f));
+        // the auxiliary run, both centred on the snapped runs.
+        decorAuxStrokePath.addRectangle(mainX - S(4.0f), S(118.0f), S(8.0f), S(10.0f));
+        decorLightFillPath.addEllipse(auxX - S(1.8f), S(124.0f - 1.8f), S(3.6f), S(3.6f));
     }
 
     // --- Zone B: dense 7-cell honeycomb rosette (centre 78,302,
-    // R = 13, gap = 2.2, all cells headerBandBg fill with a 1.5 px
-    // textInverted outline), sandwiched by three parallel 45-degree
-    // bracket frames above and below (main 2.0 px + two auxiliary
-    // 1.0 px lines, 3.5 px spacing, kTan22_5 vertex shifts).
-    decor::addRosette7(decorDarkFillPath, decorMidStrokePath,
-                       S(78.0f), S(302.0f), S(13.0f), S(2.2f));
+    // R = 13, gap = 2.2, all cells headerBandBg fill with a
+    // kLineMid textInverted outline), sandwiched by three parallel
+    // 45-degree bracket frames above and below (main kLineMain +
+    // two auxiliary kLineSub lines, 3.5 px spacing, kTan22_5
+    // vertex shifts). The brackets snap their horizontal runs with
+    // snapForWidth using the actual stroke width passed last.
+    sd::ui::addRosette7(decorDarkFillPath, decorMidStrokePath,
+                        S(78.0f), S(302.0f), S(13.0f), S(2.2f));
 
     // Top frame: outer run y = 246, inner run y = 260, bends at
     // x = 44..58 and x = 98..112 (run 14 = rise 14).
-    decor::addBracket(decorMainStrokePath, S(8.0f), S(148.0f),
-                      S(44.0f), S(58.0f), S(98.0f), S(112.0f),
-                      S(246.0f), S(260.0f), 0.0f, false, true);
-    decor::addBracket(decorAuxStrokePath, S(8.0f), S(148.0f),
-                      S(44.0f), S(58.0f), S(98.0f), S(112.0f),
-                      S(246.0f), S(260.0f), S(3.5f), false, false);
-    decor::addBracket(decorAuxStrokePath, S(8.0f), S(148.0f),
-                      S(44.0f), S(58.0f), S(98.0f), S(112.0f),
-                      S(246.0f), S(260.0f), S(7.0f), false, false);
+    sd::ui::addBracket(decorMainStrokePath, S(8.0f), S(148.0f),
+                       S(44.0f), S(58.0f), S(98.0f), S(112.0f),
+                       S(246.0f), S(260.0f), 0.0f, false, mainW);
+    sd::ui::addBracket(decorAuxStrokePath, S(8.0f), S(148.0f),
+                       S(44.0f), S(58.0f), S(98.0f), S(112.0f),
+                       S(246.0f), S(260.0f), S(3.5f), false, subW);
+    sd::ui::addBracket(decorAuxStrokePath, S(8.0f), S(148.0f),
+                       S(44.0f), S(58.0f), S(98.0f), S(112.0f),
+                       S(246.0f), S(260.0f), S(7.0f), false, subW);
 
     // Bottom frame: outer run y = 358, inner run y = 344.
-    decor::addBracket(decorMainStrokePath, S(8.0f), S(148.0f),
-                      S(44.0f), S(58.0f), S(98.0f), S(112.0f),
-                      S(358.0f), S(344.0f), 0.0f, true, true);
-    decor::addBracket(decorAuxStrokePath, S(8.0f), S(148.0f),
-                      S(44.0f), S(58.0f), S(98.0f), S(112.0f),
-                      S(358.0f), S(344.0f), S(3.5f), true, false);
-    decor::addBracket(decorAuxStrokePath, S(8.0f), S(148.0f),
-                      S(44.0f), S(58.0f), S(98.0f), S(112.0f),
-                      S(358.0f), S(344.0f), S(7.0f), true, false);
+    sd::ui::addBracket(decorMainStrokePath, S(8.0f), S(148.0f),
+                       S(44.0f), S(58.0f), S(98.0f), S(112.0f),
+                       S(358.0f), S(344.0f), 0.0f, true, mainW);
+    sd::ui::addBracket(decorAuxStrokePath, S(8.0f), S(148.0f),
+                       S(44.0f), S(58.0f), S(98.0f), S(112.0f),
+                       S(358.0f), S(344.0f), S(3.5f), true, subW);
+    sd::ui::addBracket(decorAuxStrokePath, S(8.0f), S(148.0f),
+                       S(44.0f), S(58.0f), S(98.0f), S(112.0f),
+                       S(358.0f), S(344.0f), S(7.0f), true, subW);
 
     // Corner gussets (double triangle frames) in the pockets at the
-    // left and right ends of the frame group.
-    decor::addGusset(decorAuxStrokePath, S(10.0f), S(232.0f), S(16.0f), 1.0f, -1.0f);
-    decor::addGusset(decorAuxStrokePath, S(154.0f), S(392.0f), S(16.0f), -1.0f, -1.0f);
+    // left and right ends of the frame group. The shared gusset
+    // takes the inner triangle's perpendicular offset (2.5 * sc
+    // matches the former fixed 3.5 px inset, whose perpendicular
+    // distance was about 2.47 px, and now scales with the editor).
+    sd::ui::addCornerGusset(decorAuxStrokePath, S(10.0f), S(232.0f), 1.0f, -1.0f, S(16.0f), true, 2.5f * sc);
+    sd::ui::addCornerGusset(decorAuxStrokePath, S(154.0f), S(392.0f), -1.0f, -1.0f, S(16.0f), true, 2.5f * sc);
 }
 
 void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
@@ -499,7 +516,7 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
     const float scaleY = static_cast<float>(getHeight()) / static_cast<float>(kBaseHeight);
     const float scale  = juce::jmin(scaleX, scaleY);
 
-    const float sidebarW = 164.0f * scaleX;
+    const float sidebarW = sd::ui::kSidebarW * scaleX;
     const float visH     = static_cast<float>(kVisHeight) * scaleY;
 
     // 1. Main background (solid opaque baseBg)
@@ -523,25 +540,26 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
 
         g.setColour(pal.textInverted);
         g.fillPath(decorLightFillPath);
-        g.strokePath(decorAuxStrokePath,
-                     juce::PathStrokeType(1.0f * scale, juce::PathStrokeType::mitered, juce::PathStrokeType::butt));
-        g.strokePath(decorMidStrokePath,
-                     juce::PathStrokeType(1.5f * scale, juce::PathStrokeType::mitered, juce::PathStrokeType::butt));
-        g.strokePath(decorMainStrokePath,
-                     juce::PathStrokeType(2.0f * scale, juce::PathStrokeType::mitered, juce::PathStrokeType::butt));
+        g.strokePath(decorAuxStrokePath, sd::ui::strokeType(sd::ui::kLineSub, scale));
+        g.strokePath(decorMidStrokePath, sd::ui::strokeType(sd::ui::kLineMid, scale));
+        g.strokePath(decorMainStrokePath, sd::ui::strokeType(sd::ui::kLineMain, scale));
 
         // Stepped fade via array beside the rosette (right side).
-        sdblast::decor::drawFadeVias(g, 152.0f * scale, 272.0f * scale,
-                                     11.0f * scale, scale, pal.textInverted);
+        // Spacing is in base pixels; drawFadeVias scales it.
+        sd::ui::drawFadeVias(g, 152.0f * scale, 272.0f * scale,
+                             11.0f, scale, pal.textInverted);
     }
 
     // Sidebar boundary (SD-EQ): a textMain line with a mainAccent via
-    // at each end.
+    // at each end. The line is a kLineMain-wide filled rect ending
+    // at the sidebar edge; the vias stay centred on it.
+    const float boundaryW = sd::ui::kLineMain * scaleX;
+    const float viaX = sidebarW - boundaryW * 0.5f - 1.8f * scale;
     g.setColour(pal.textMain);
-    g.fillRect(sidebarW - 2.0f * scaleX, 0.0f, 2.0f * scaleX, static_cast<float>(getHeight()));
+    g.fillRect(sidebarW - boundaryW, 0.0f, boundaryW, static_cast<float>(getHeight()));
     g.setColour(pal.mainAccent);
-    g.fillEllipse(sidebarW - 2.8f * scaleX, 2.2f * scaleY, 3.6f * scale, 3.6f * scale);
-    g.fillEllipse(sidebarW - 2.8f * scaleX, static_cast<float>(getHeight()) - 5.8f * scaleY, 3.6f * scale, 3.6f * scale);
+    g.fillEllipse(viaX, 2.2f * scaleY, 3.6f * scale, 3.6f * scale);
+    g.fillEllipse(viaX, static_cast<float>(getHeight()) - 5.8f * scaleY, 3.6f * scale, 3.6f * scale);
 
     // Sidebar text: Title & sub-label. "SD-Blast" at 20 pt Audiowide
     // measures 102 px and fits the 134 px title area.
@@ -604,35 +622,53 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
                                           juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(15.0f * scaleY)),
                      juce::Justification::centredLeft, 1, 0.80f);
 
-    // 3. Area Divider Lines (solid opaque 1.5px)
+    // 3. Area Divider Lines (solid opaque, kLineMid thick, centred
+    // on the boundary; the fillRect dimensions follow the line
+    // hierarchy so the dividers match the other SD-Series models).
+    const float divH = sd::ui::kLineMid * scaleY;
+    const float divW = sd::ui::kLineMid * scaleX;
     g.setColour(pal.textMain);
-    g.fillRect(sidebarW, visH - 1.0f, static_cast<float>(getWidth()) - sidebarW, 1.5f);
+    g.fillRect(sidebarW, visH - divH * 0.5f, static_cast<float>(getWidth()) - sidebarW, divH);
 
     const float ctrlX = sidebarW;
     const float ctrlW = static_cast<float>(getWidth()) - sidebarW;
     const float colW  = ctrlW / 3.0f;
 
-    g.fillRect(ctrlX + colW - 0.75f, visH, 1.5f, static_cast<float>(getHeight()) - visH);
-    g.fillRect(ctrlX + colW * 2.0f - 0.75f, visH, 1.5f, static_cast<float>(getHeight()) - visH);
+    g.fillRect(ctrlX + colW - divW * 0.5f, visH, divW, static_cast<float>(getHeight()) - visH);
+    g.fillRect(ctrlX + colW * 2.0f - divW * 0.5f, visH, divW, static_cast<float>(getHeight()) - visH);
 
     // Zone C: serial-connection trace along the visualizer bottom edge,
     // with a via at each column boundary and a terminal pad at the
     // output end (right, near the meter).
     {
-        const float traceY = sdblast::decor::snapOdd(visH + 2.5f * scale);
+        const float subW = sd::ui::strokeWidth(sd::ui::kLineSub, scale);
+        const float traceY = sd::ui::snapForWidth(visH + 2.5f * scale, subW);
         const float viaD = 3.6f * scale;
         g.setColour(pal.borderLine);
-        g.drawLine(sidebarW + 8.0f * scaleX, traceY, static_cast<float>(getWidth()) - 24.0f * scaleX, traceY, 1.0f * scale);
+        g.drawLine(sidebarW + 8.0f * scaleX, traceY, static_cast<float>(getWidth()) - 24.0f * scaleX, traceY, subW);
         for (const float vx : { sidebarW + 8.0f * scaleX, ctrlX + colW, ctrlX + colW * 2.0f,
                                 static_cast<float>(getWidth()) - 24.0f * scaleX })
             g.fillEllipse(vx - viaD * 0.5f, traceY - viaD * 0.5f, viaD, viaD);
-        // Terminal pad: signal-limit symbol at the output end.
-        g.drawRect(juce::Rectangle<float>(static_cast<float>(getWidth()) - 18.0f * scaleX, traceY - 2.5f * scaleY,
-                                          10.0f * scaleX, 5.0f * scaleY), 1.0f * scale);
+        // Terminal pad: signal-limit symbol at the output end,
+        // stroked on a snapped rectangle inset by half the stroke
+        // width so the outline stays inside its nominal size
+        // (the former drawRect semantics).
+        auto padRect = juce::Rectangle<float>(static_cast<float>(getWidth()) - 18.0f * scaleX, traceY - 2.5f * scaleY,
+                                              10.0f * scaleX, 5.0f * scaleY)
+                           .reduced(subW * 0.5f);
+        padRect.setX(sd::ui::snapForWidth(padRect.getX(), subW));
+        padRect.setY(sd::ui::snapForWidth(padRect.getY(), subW));
+        padRect.setRight(sd::ui::snapForWidth(padRect.getRight(), subW));
+        padRect.setBottom(sd::ui::snapForWidth(padRect.getBottom(), subW));
+        juce::Path pad;
+        pad.addRectangle(padRect);
+        g.strokePath(pad, sd::ui::decorStroke(subW));
     }
 
-    // 4. Y2K Section Headers, 45-degree chamfered (same shape as SD-EQ).
-    const float bandH = 18.0f * scaleY;
+    // 4. Y2K Section Headers, 45-degree chamfered (shared shape).
+    // Band height uses the uniform scale (kHeaderBandH * scale),
+    // matching resized().
+    const float bandH = sd::ui::kHeaderBandH * scale;
     const float bandY = visH + 3.0f * scaleY + 24.0f * scaleY + 6.0f * scaleY;
     const char* colTitles[3] = { "1. CRUSH", "2. DYNAMICS", "3. SUB & TONE" };
     for (int i = 0; i < 3; ++i)
@@ -642,7 +678,7 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
                                                      colW - 8.0f * scaleX,
                                                      bandH);
         g.setColour(pal.headerBandBg);
-        drawChamferedRect(g, bandRect.getX(), bandRect.getY(), bandRect.getWidth(), bandRect.getHeight(), 6.0f * scale);
+        sd::ui::drawChamferedRect(g, bandRect, sd::ui::kChamfer * scale);
 
         g.setColour(pal.textInverted);
         g.setFont(lookAndFeel.displayFont(10.5f));
@@ -661,7 +697,7 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
         // Full borderLine frame, same as the other SD-Series models
         // (no orange top bar).
         g.setColour(pal.borderLine);
-        g.drawRoundedRectangle(card, 4.0f * scale, 1.0f * scale);
+        g.drawRoundedRectangle(card, 4.0f * scale, sd::ui::strokeWidth(sd::ui::kLineSub, scale));
 
         g.setColour(pal.textDisabled);
         g.setFont(lookAndFeel.displayFontPhysical(juce::jmax(9.5f, 10.0f * scaleY)));
@@ -680,9 +716,10 @@ void SDBlastAudioProcessorEditor::resized()
 
     const float scaleX = static_cast<float>(getWidth()) / static_cast<float>(kBaseWidth);
     const float scaleY = static_cast<float>(getHeight()) / static_cast<float>(kBaseHeight);
-    lookAndFeel.setUiScale(juce::jmin(scaleX, scaleY));
+    const float scale  = juce::jmin(scaleX, scaleY);
+    lookAndFeel.setUiScale(scale);
 
-    const int sidebarW = juce::roundToInt(164.0f * scaleX);
+    const int sidebarW = juce::roundToInt(sd::ui::kSidebarW * scaleX);
     const int visH     = juce::roundToInt(static_cast<float>(kVisHeight) * scaleY);
 
     // Top-right Visualizer.
@@ -730,14 +767,20 @@ void SDBlastAudioProcessorEditor::resized()
     const int ctrlX   = sidebarW;
     const int ctrlW   = getWidth() - sidebarW;
     const int bandY   = optY + optH + juce::roundToInt(6.0f * scaleY);
-    const int knobTop = bandY + juce::roundToInt(18.0f * scaleY) + juce::roundToInt(4.0f * scaleY);
+    // Band height matches paint(): kHeaderBandH on the uniform
+    // scale, so the gap below the band stays 4 px.
+    const int knobTop = bandY + juce::roundToInt(sd::ui::kHeaderBandH * scale) + juce::roundToInt(4.0f * scaleY);
     const int knobH   = getHeight() - knobTop - juce::roundToInt(8.0f * scaleY);
     const int colW    = ctrlW / 3;
 
     auto placeKnob = [this, scaleX, scaleY](LabeledKnob& k, juce::Rectangle<int> cell)
     {
         const int lblH = juce::roundToInt(13.0f * scaleY);
-        const int tbH  = juce::jmax(13, juce::roundToInt(14.0f * scaleY));
+        // Value box 74x16 scaled (was 74x14). The 13 px floor is
+        // kept: at the minimum window size (scaleY 0.75) the box
+        // would be 12 px tall, below the 12.5 px font floor in
+        // getLabelFont, and the value text could clip vertically.
+        const int tbH  = juce::jmax(13, juce::roundToInt(16.0f * scaleY));
         const int tbW  = juce::jmax(60, juce::roundToInt(74.0f * scaleX));
         k.label.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.0f, 11.0f * scaleY)));
         k.label.setBounds(cell.removeFromTop(lblH));

@@ -219,14 +219,14 @@ private:
     int lastEffLinkMask = -1;
 
     // Cached sidebar decoration, split by fill colour and stroke
-    // width so the line hierarchy (main 2.0 px / mid 1.5 px / aux
-    // 1.0 px) is kept. Rebuilt in resized() only.
+    // width so the line hierarchy (kLineMain / kLineMid / kLineSub)
+    // is kept. Rebuilt in resized() only.
     juce::Path decorDarkFillPath;   // headerBandBg (rosette cells)
     juce::Path decorLightFillPath;  // textInverted
     juce::Path decorSubFillPath;    // subDecor
-    juce::Path decorMainStrokePath; // textInverted, 2.0 px
-    juce::Path decorMidStrokePath;  // textInverted, 1.5 px
-    juce::Path decorAuxStrokePath;  // textInverted, 1.0 px
+    juce::Path decorMainStrokePath; // textInverted, kLineMain
+    juce::Path decorMidStrokePath;  // textInverted, kLineMid
+    juce::Path decorAuxStrokePath;  // textInverted, kLineSub
 
     // Set at the end of the constructor; resized() returns early until then.
     bool uiReady = false;
