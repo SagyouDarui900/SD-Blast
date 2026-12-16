@@ -87,6 +87,11 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
     addAndMakeVisible(btnB);
 
     btnRandomize.onClick = [this]() { randomizeCrush(); };
+    // RND is the only single-action button (review D6): the
+    // LookAndFeel draws it white with a mainAccent frame and a
+    // corner triangle. A/B are slot selection and the rest are
+    // state toggles, so they keep the toggle style.
+    btnRandomize.getProperties().set("singleAction", true);
     addAndMakeVisible(btnRandomize);
 
     btnBypass.setClickingTogglesState(true);
@@ -207,12 +212,20 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
     attachBypass = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
         apvts, SDBlastAudioProcessor::paramBypass, btnBypass);
 
+    // Cache the parameter pointers the timer reads every frame
+    // (review B2); the timer and the Macro sync below use these
+    // instead of repeated APVTS ID lookups.
+    macroParam     = apvts.getParameter(SDBlastAudioProcessor::paramMacro);
+    characterParam = apvts.getParameter(SDBlastAudioProcessor::paramCharacter);
+    warmParam      = apvts.getParameter(SDBlastAudioProcessor::paramWarmDrive);
+    hardParam      = apvts.getParameter(SDBlastAudioProcessor::paramHardDrive);
+    compParam      = apvts.getParameter(SDBlastAudioProcessor::paramCompAmount);
+    bypassRaw      = apvts.getRawParameterValue(SDBlastAudioProcessor::paramBypass);
+
     lastStateRestoreSeen = audioProcessor.getStateRestoreCount();
-    lastMacroVal = apvts.getParameter(SDBlastAudioProcessor::paramMacro)->convertFrom0to1(
-        apvts.getParameter(SDBlastAudioProcessor::paramMacro)->getValue());
+    lastMacroVal = macroParam->convertFrom0to1(macroParam->getValue());
     lastCharacterIdx = static_cast<int>(std::round(
-        apvts.getParameter(SDBlastAudioProcessor::paramCharacter)->convertFrom0to1(
-            apvts.getParameter(SDBlastAudioProcessor::paramCharacter)->getValue())));
+        characterParam->convertFrom0to1(characterParam->getValue())));
     lastWarmEff = audioProcessor.getEffectiveWarm();
     lastHardEff = audioProcessor.getEffectiveHard();
     lastCompEff = audioProcessor.getEffectiveComp();
@@ -380,7 +393,10 @@ void SDBlastAudioProcessorEditor::applyColours()
 
 void SDBlastAudioProcessorEditor::rebuildSidebarDecorPath()
 {
-    decorDarkFillPath.clear();
+    decorRosetteAccentFillPath.clear();
+    decorRosetteWhiteFillPath.clear();
+    decorRosetteOutlinePath.clear();
+    decorRosetteInnerPath.clear();
     decorLightFillPath.clear();
     decorSubFillPath.clear();
     decorMainStrokePath.clear();
@@ -467,15 +483,39 @@ void SDBlastAudioProcessorEditor::rebuildSidebarDecorPath()
         decorLightFillPath.addEllipse(auxX - S(1.8f), S(124.0f - 1.8f), S(3.6f), S(3.6f));
     }
 
+    // One honeycomb cell (review D3): accent cells fill subDecor,
+    // the rest fill white; the outline (kLineMid) and the inner
+    // second frame (kLineSub) are mainAccent, so the cell edges
+    // stay visible on the orange sidebar and on the white fill.
+    // Fill, outline and inner frame go to their own paths, kept
+    // apart from the white diode / trace path.
+    auto addHoneycombCell = [this, S, sc](float cx, float cy, float r, bool accent)
+    {
+        sd::ui::addHexagon(accent ? decorRosetteAccentFillPath : decorRosetteWhiteFillPath,
+                           S(cx), S(cy), S(r));
+        sd::ui::addHexagon(decorRosetteOutlinePath, S(cx), S(cy), S(r));
+        sd::ui::addHexagon(decorRosetteInnerPath, S(cx), S(cy), S(r) - 3.0f * sc);
+    };
+
     // --- Zone B: dense 7-cell honeycomb rosette (centre 78,302,
-    // R = 13, gap = 2.2, all cells headerBandBg fill with a
-    // kLineMid textInverted outline), sandwiched by three parallel
-    // 45-degree bracket frames above and below (main kLineMain +
-    // two auxiliary kLineSub lines, 3.5 px spacing, kTan22_5
-    // vertex shifts). The brackets snap their horizontal runs with
-    // snapForWidth using the actual stroke width passed last.
-    sd::ui::addRosette7(decorDarkFillPath, decorMidStrokePath,
-                        S(78.0f), S(302.0f), S(13.0f), S(2.2f));
+    // R = 13, gap = 2.2; centre cell accent, six neighbours
+    // white), sandwiched by three parallel 45-degree bracket
+    // frames above and below (main kLineMain + two auxiliary
+    // kLineSub lines, 3.5 px spacing, kTan22_5 vertex shifts).
+    // The brackets snap their horizontal runs with snapForWidth
+    // using the actual stroke width passed last.
+    {
+        const float d = sd::ui::hexCellDistance(13.0f, 2.2f);
+        const float dx = d * 0.8660254f;
+        const float dy = d * 0.5f;
+        addHoneycombCell(78.0f, 302.0f, 13.0f, true);
+        addHoneycombCell(78.0f, 302.0f - d, 13.0f, false);
+        addHoneycombCell(78.0f, 302.0f + d, 13.0f, false);
+        addHoneycombCell(78.0f + dx, 302.0f - dy, 13.0f, false);
+        addHoneycombCell(78.0f + dx, 302.0f + dy, 13.0f, false);
+        addHoneycombCell(78.0f - dx, 302.0f - dy, 13.0f, false);
+        addHoneycombCell(78.0f - dx, 302.0f + dy, 13.0f, false);
+    }
 
     // Top frame: outer run y = 246, inner run y = 260, bends at
     // x = 44..58 and x = 98..112 (run 14 = rise 14).
@@ -507,6 +547,109 @@ void SDBlastAudioProcessorEditor::rebuildSidebarDecorPath()
     // distance was about 2.47 px, and now scales with the editor).
     sd::ui::addCornerGusset(decorAuxStrokePath, S(10.0f), S(232.0f), 1.0f, -1.0f, S(16.0f), true, 2.5f * sc);
     sd::ui::addCornerGusset(decorAuxStrokePath, S(154.0f), S(392.0f), -1.0f, -1.0f, S(16.0f), true, 2.5f * sc);
+
+    // --- Upper bridge (review B3, base y = 218..246): fills the
+    // blank between the effective-values readout (ends y = 201)
+    // and the Zone B top frame (y = 246). Two parallel traces
+    // (main kLineMain, auxiliary kLineSub 3.5 px above, kTan22_5
+    // bend shifts) run from x = 30 (clear of the left gusset) to
+    // a terminal pad at x = 148..154, dip 8 px through a 45-degree
+    // jog, carry a diode symbol on the jog's lower run, and drop
+    // a stub at x = 78 into the Zone B frame. Horizontal runs are
+    // snapped per stroke width; jog endpoints derive from the
+    // snapped runs so the diagonals keep dx == dy.
+    {
+        const float shift = sd::ui::kTan22_5 * 3.5f;
+        const float mainY0 = sd::ui::snapForWidth(S(222.0f), mainW);
+        const float mainY1 = mainY0 + S(8.0f);
+        decorMainStrokePath.startNewSubPath(S(30.0f), mainY0);
+        decorMainStrokePath.lineTo(S(66.0f), mainY0);
+        decorMainStrokePath.lineTo(S(74.0f), mainY1);
+        decorMainStrokePath.lineTo(S(110.0f), mainY1);
+        decorMainStrokePath.lineTo(S(118.0f), mainY0);
+        decorMainStrokePath.lineTo(S(148.0f), mainY0);
+        // Stub from the jog's lower run down to the Zone B frame.
+        const float stubX = sd::ui::snapForWidth(S(78.0f), mainW);
+        decorMainStrokePath.startNewSubPath(stubX, mainY1);
+        decorMainStrokePath.lineTo(stubX, S(246.0f));
+
+        const float auxY0 = sd::ui::snapForWidth(S(218.5f), subW);
+        const float auxY1 = auxY0 + S(8.0f);
+        decorAuxStrokePath.startNewSubPath(S(30.0f), auxY0);
+        decorAuxStrokePath.lineTo(S(66.0f + shift), auxY0);
+        decorAuxStrokePath.lineTo(S(74.0f + shift), auxY1);
+        decorAuxStrokePath.lineTo(S(110.0f - shift), auxY1);
+        decorAuxStrokePath.lineTo(S(118.0f - shift), auxY0);
+        decorAuxStrokePath.lineTo(S(148.0f), auxY0);
+
+        // Diode symbol in series on the jog's lower run (triangle
+        // pointing right + bar), centred at x = 92 on mainY1.
+        const float diodeHalfH = S(3.5f);
+        decorMidStrokePath.startNewSubPath(S(88.0f), mainY1 - diodeHalfH);
+        decorMidStrokePath.lineTo(S(88.0f), mainY1 + diodeHalfH);
+        decorMidStrokePath.lineTo(S(95.0f), mainY1);
+        decorMidStrokePath.closeSubPath();
+        decorMidStrokePath.startNewSubPath(S(95.0f), mainY1 - diodeHalfH);
+        decorMidStrokePath.lineTo(S(95.0f), mainY1 + diodeHalfH);
+
+        // Vias at both trace ends and a terminal pad at the right.
+        decorLightFillPath.addEllipse(S(30.0f - 1.8f), mainY0 - S(1.8f), S(3.6f), S(3.6f));
+        decorLightFillPath.addEllipse(S(148.0f - 1.8f), mainY0 - S(1.8f), S(3.6f), S(3.6f));
+        decorAuxStrokePath.addRectangle(S(148.0f), mainY0 - S(4.0f), S(6.0f), S(8.0f));
+    }
+
+    // --- Lower zone (review B3, base y = 398..492): fills the
+    // blank below the Zone B bottom frame (y = 358) and gusset
+    // (ends y = 392). A double chamfered circuit frame
+    // (x = 14..150, y = 404..486, chamfer 10) holds a diagonal
+    // 3-cell honeycomb cluster (centre accent, R = 11), a
+    // vertical diode trace on the left, a small accent hexagon
+    // on the right (fade vias beside it are drawn in paint()),
+    // and pocket gussets outside the bottom-left and top-right
+    // chamfers.
+    {
+        auto snapEdges = [](juce::Rectangle<float> r, float w)
+        {
+            r.setX(sd::ui::snapForWidth(r.getX(), w));
+            r.setY(sd::ui::snapForWidth(r.getY(), w));
+            r.setRight(sd::ui::snapForWidth(r.getRight(), w));
+            r.setBottom(sd::ui::snapForWidth(r.getBottom(), w));
+            return r;
+        };
+        const auto frameRect = snapEdges(juce::Rectangle<float>(S(14.0f), S(404.0f), S(136.0f), S(82.0f)), midW);
+        sd::ui::addChamferedFrame(decorMidStrokePath, frameRect, S(10.0f));
+        const float innerOff = 3.5f * sc;
+        const auto innerRect = snapEdges(frameRect.reduced(innerOff), subW);
+        sd::ui::addChamferedFrame(decorAuxStrokePath, innerRect,
+                                  sd::ui::offsetChamfer(S(10.0f), innerOff));
+
+        const float d = sd::ui::hexCellDistance(11.0f, 2.0f);
+        const float dx = d * 0.8660254f;
+        const float dy = d * 0.5f;
+        addHoneycombCell(82.0f, 445.0f, 11.0f, true);
+        addHoneycombCell(82.0f - dx, 445.0f - dy, 11.0f, false);
+        addHoneycombCell(82.0f + dx, 445.0f + dy, 11.0f, false);
+        addHoneycombCell(126.0f, 445.0f, 6.5f, true);
+
+        // Vertical diode trace at x = 32 (main run, diode centred
+        // at y = 445, terminal pad at the top, via at the bottom).
+        const float traceX = sd::ui::snapForWidth(S(32.0f), mainW);
+        decorMainStrokePath.startNewSubPath(traceX, S(420.0f));
+        decorMainStrokePath.lineTo(traceX, S(474.0f));
+        const float barTop = sd::ui::snapForWidth(S(439.0f), midW);
+        const float barBot = sd::ui::snapForWidth(S(451.0f), midW);
+        decorMidStrokePath.startNewSubPath(traceX - S(4.0f), barTop);
+        decorMidStrokePath.lineTo(traceX + S(4.0f), barTop);
+        decorMidStrokePath.lineTo(traceX, barBot);
+        decorMidStrokePath.closeSubPath();
+        decorMidStrokePath.startNewSubPath(traceX - S(4.0f), barBot);
+        decorMidStrokePath.lineTo(traceX + S(4.0f), barBot);
+        decorAuxStrokePath.addRectangle(traceX - S(4.0f), S(412.0f), S(8.0f), S(8.0f));
+        decorLightFillPath.addEllipse(traceX - S(1.8f), S(474.0f - 1.8f), S(3.6f), S(3.6f));
+
+        sd::ui::addCornerGusset(decorAuxStrokePath, S(10.0f), S(492.0f), 1.0f, -1.0f, S(14.0f), true, 2.5f * sc);
+        sd::ui::addCornerGusset(decorAuxStrokePath, S(154.0f), S(398.0f), -1.0f, 1.0f, S(14.0f), true, 2.5f * sc);
+    }
 }
 
 void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
@@ -535,8 +678,15 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
         g.setColour(pal.subDecor);
         g.fillPath(decorSubFillPath);
 
-        g.setColour(pal.headerBandBg);
-        g.fillPath(decorDarkFillPath);
+        // Honeycomb cells (review D3): subDecor accent cells and
+        // white cells first, then the mainAccent outline and
+        // inner frame over them. No headerBandBg fill remains.
+        g.fillPath(decorRosetteAccentFillPath);
+        g.setColour(pal.textInverted);
+        g.fillPath(decorRosetteWhiteFillPath);
+        g.setColour(pal.mainAccent);
+        g.strokePath(decorRosetteOutlinePath, sd::ui::strokeType(sd::ui::kLineMid, scale));
+        g.strokePath(decorRosetteInnerPath, sd::ui::strokeType(sd::ui::kLineSub, scale));
 
         g.setColour(pal.textInverted);
         g.fillPath(decorLightFillPath);
@@ -544,9 +694,12 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
         g.strokePath(decorMidStrokePath, sd::ui::strokeType(sd::ui::kLineMid, scale));
         g.strokePath(decorMainStrokePath, sd::ui::strokeType(sd::ui::kLineMain, scale));
 
-        // Stepped fade via array beside the rosette (right side).
-        // Spacing is in base pixels; drawFadeVias scales it.
+        // Stepped fade via arrays beside the rosette (right side)
+        // and inside the lower-zone frame. Spacing is in base
+        // pixels; drawFadeVias scales it.
         sd::ui::drawFadeVias(g, 152.0f * scale, 272.0f * scale,
+                             11.0f, scale, pal.textInverted);
+        sd::ui::drawFadeVias(g, 140.0f * scale, 428.0f * scale,
                              11.0f, scale, pal.textInverted);
     }
 
@@ -561,62 +714,81 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
     g.fillEllipse(viaX, 2.2f * scaleY, 3.6f * scale, 3.6f * scale);
     g.fillEllipse(viaX, static_cast<float>(getHeight()) - 5.8f * scaleY, 3.6f * scale, 3.6f * scale);
 
-    // Sidebar text: Title & sub-label. "SD-Blast" at 20 pt Audiowide
-    // measures 102 px and fits the 134 px title area.
-    g.setColour(pal.textInverted);
-    g.setFont(lookAndFeel.displayFont(20.0f));
+    // Sidebar text: Title & sub-label. Text on the orange
+    // sidebar is textMain, not white (white on #FF9800 is
+    // 2.16:1, review D1); only the spec tag keeps white text on
+    // its headerBandBg fill. All hand-drawn sizes carry the
+    // 10.5 px floor via the physical getters (review D4), and
+    // Audiowide is kept only at 18 px and above: the 10.5 px
+    // labels use the mono font.
+    g.setColour(pal.textMain);
+    g.setFont(lookAndFeel.displayFontPhysical(juce::jmax(10.5f, 20.0f * scale)));
     g.drawFittedText("SD-Blast", juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(11.0f * scaleY),
                                                       juce::roundToInt(sidebarW - 30.0f * scaleX), juce::roundToInt(30.0f * scaleY)),
                      juce::Justification::centredLeft, 1, 0.80f);
 
-    g.setFont(lookAndFeel.displayFont(10.5f));
+    g.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.5f, 10.5f * scale)));
     g.drawFittedText("CRUSH & SATURATE", juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(41.0f * scaleY),
-                                                               juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(14.0f * scaleY)),
+                                                               juce::roundToInt(sidebarW - 24.0f * scaleX),
+                                                               juce::jmax(13, juce::roundToInt(14.0f * scaleY))),
                      juce::Justification::centredLeft, 1, 0.80f);
 
-    // Micro spec tag below the title. The tag text is shortened so it
-    // fits at mono 10.5 pt (124.7 px in the 128 px tag, right edge at
-    // x = 140, which keeps the Zone A diode symbols 10.5 px clear).
+    // Micro spec tag below the title (right edge at x = 143 base,
+    // which keeps the Zone A diode symbols 7.5 px clear). The
+    // tag height has a 14 px floor so the floored 10.5 px font
+    // is not squeezed at the minimum window size, and the text
+    // drops "TRACK" when the full string no longer fits the tag
+    // at that floored size (full 124.7 px vs 94 px available at
+    // the minimum size; short form 73.7 px. At base and maximum
+    // sizes the full string fits the 125 / 250 px text area).
+    const float tagH = juce::jmax(14.0f, 13.0f * scaleY);
     g.setColour(pal.headerBandBg);
-    g.fillRect(12.0f * scaleX, 57.0f * scaleY, sidebarW - 36.0f * scaleX, 13.0f * scaleY);
+    g.fillRect(12.0f * scaleX, 57.0f * scaleY, sidebarW - 33.0f * scaleX, tagH);
     g.setColour(pal.textInverted);
-    g.setFont(lookAndFeel.monoFont(10.5f));
-    g.drawFittedText("CRUSH // TRACK // VST3",
-                     juce::Rectangle<int>(juce::roundToInt(15.0f * scaleX), juce::roundToInt(57.0f * scaleY),
-                                          juce::roundToInt(sidebarW - 42.0f * scaleX), juce::roundToInt(13.0f * scaleY)),
-                     juce::Justification::centredLeft, 1, 0.80f);
+    const auto tagFont = lookAndFeel.monoFontPhysical(juce::jmax(10.5f, 10.5f * scale));
+    g.setFont(tagFont);
+    const auto tagTextRect = juce::Rectangle<int>(juce::roundToInt(15.0f * scaleX), juce::roundToInt(57.0f * scaleY),
+                                                  juce::roundToInt(sidebarW - 39.0f * scaleX), juce::roundToInt(tagH));
+    const juce::String tagText = tagFont.getStringWidthFloat("CRUSH // TRACK // VST3") <= static_cast<float>(tagTextRect.getWidth())
+        ? "CRUSH // TRACK // VST3" : "CRUSH // VST3";
+    g.drawFittedText(tagText, tagTextRect, juce::Justification::centredLeft, 1, 0.80f);
 
-    // Sidebar readouts: MACRO & CHARACTER (label display 10.5 pt,
-    // value display 18 pt, same hierarchy as SD-EQ).
+    // Sidebar readouts: MACRO & CHARACTER (label mono 10.5 px,
+    // value Audiowide 18 px, same hierarchy as SD-EQ).
     static const char* kCharacterNames[4] = { "Warm", "Punch", "Bright", "Hard" };
-    g.setColour(pal.textInverted);
-    g.setFont(lookAndFeel.displayFont(10.5f));
+    g.setColour(pal.textMain);
+    g.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.5f, 10.5f * scale)));
     g.drawText("MACRO", juce::Rectangle<float>(12.0f * scaleX, 82.0f * scaleY, sidebarW - 24.0f * scaleX, 15.0f * scaleY),
                juce::Justification::centredLeft, false);
 
-    g.setFont(lookAndFeel.displayFont(18.0f));
+    g.setFont(lookAndFeel.displayFontPhysical(juce::jmax(10.5f, 18.0f * scale)));
     g.drawFittedText(juce::String(lastMacroVal, 1) + " %",
                      juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(97.0f * scaleY),
                                           juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(27.0f * scaleY)),
                      juce::Justification::centredLeft, 1, 0.80f);
 
-    g.setFont(lookAndFeel.displayFont(10.5f));
+    g.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.5f, 10.5f * scale)));
     g.drawText("CHARACTER", juce::Rectangle<float>(12.0f * scaleX, 136.0f * scaleY, sidebarW - 24.0f * scaleX, 15.0f * scaleY),
                juce::Justification::centredLeft, false);
 
-    g.setFont(lookAndFeel.displayFont(18.0f));
+    g.setFont(lookAndFeel.displayFontPhysical(juce::jmax(10.5f, 18.0f * scale)));
     g.drawFittedText(juce::String(kCharacterNames[juce::jlimit(0, 3, lastCharacterIdx)]),
                      juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(151.0f * scaleY),
                                           juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(27.0f * scaleY)),
                      juce::Justification::centredLeft, 1, 0.80f);
 
     // Effective Warm / Hard / Comp (after Macro link / unlink).
-    g.setColour(pal.textInverted);
-    g.setFont(lookAndFeel.monoFont(10.5f));
+    // Compact form without spaces around the values: the spaced
+    // form measures 141.8 px at the floored 10.5 px size in the
+    // worst case (W100 H100 C100), wider than the 105 px
+    // available at the minimum window size; the compact form
+    // measures 96.4 px and fits.
+    g.setColour(pal.textMain);
+    g.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.5f, 10.5f * scale)));
     std::ostringstream eff;
-    eff << "W " << std::fixed << std::setprecision(0) << lastWarmEff
-        << " %  H " << std::fixed << std::setprecision(0) << lastHardEff
-        << " %  C " << std::fixed << std::setprecision(0) << lastCompEff << " %";
+    eff << "W" << std::fixed << std::setprecision(0) << lastWarmEff
+        << "% H" << std::fixed << std::setprecision(0) << lastHardEff
+        << "% C" << std::fixed << std::setprecision(0) << lastCompEff << "%";
     g.drawFittedText(juce::String(eff.str()),
                      juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(186.0f * scaleY),
                                           juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(15.0f * scaleY)),
@@ -666,10 +838,19 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
     }
 
     // 4. Y2K Section Headers, 45-degree chamfered (shared shape).
-    // Band height uses the uniform scale (kHeaderBandH * scale),
-    // matching resized().
-    const float bandH = sd::ui::kHeaderBandH * scale;
-    const float bandY = visH + 3.0f * scaleY + 24.0f * scaleY + 6.0f * scaleY;
+    // All three bands use headerBandBg (review D2: already
+    // uniform, no change). bandY is computed with the same
+    // integer steps as resized() (option row at visH + 6, height
+    // 24, then a 6 px gap), so the painted band sits exactly
+    // where resized() placed the knob area below it: the gap
+    // under the band is the intended 4 px, not 7 px (review B4).
+    // The band height has a 15 px floor so the floored 10.5 px
+    // header font keeps its margin at the minimum window size
+    // (review D4); resized() uses the same floored height.
+    const float bandH = juce::jmax(15.0f, sd::ui::kHeaderBandH * scale);
+    const int bandYi = juce::roundToInt(visH) + juce::roundToInt(6.0f * scaleY)
+                     + juce::roundToInt(24.0f * scaleY) + juce::roundToInt(6.0f * scaleY);
+    const float bandY = static_cast<float>(bandYi);
     const char* colTitles[3] = { "1. CRUSH", "2. DYNAMICS", "3. SUB & TONE" };
     for (int i = 0; i < 3; ++i)
     {
@@ -681,13 +862,21 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
         sd::ui::drawChamferedRect(g, bandRect, sd::ui::kChamfer * scale);
 
         g.setColour(pal.textInverted);
-        g.setFont(lookAndFeel.displayFont(10.5f));
+        g.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.5f, 10.5f * scale)));
         g.drawFittedText(colTitles[i], bandRect.reduced(6.0f * scaleX, 0.0f).toNearestInt(),
                          juce::Justification::centredLeft, 1, 0.80f);
     }
 
-    // 5. Status Readout Cards (Dynamics GR/OUT & Sub/Tone AG/LINK)
-    auto drawReadoutCard = [&](const juce::Rectangle<int>& b, const char* caption)
+    // 5. Status Readout Cards (Dynamics GR/OUT & Sub/Tone AG/LINK).
+    // The caption is drawn line by line (review B1): "GAIN /
+    // MACRO" on one line measured 83.2 px against a 69 px frame
+    // at base size and truncated; as two lines ("GAIN /" 34.0 px,
+    // "MACRO" 28.4 px at the floored 10.5 px mono size) it fits
+    // the 52 / 69 / 137 px available at minimum / base / maximum
+    // sizes. resized() reserves the matching caption height at
+    // the top of the value label, so caption and values keep
+    // balanced spacing.
+    auto drawReadoutCard = [&](const juce::Rectangle<int>& b, std::initializer_list<const char*> captionLines)
     {
         if (b.isEmpty())
             return;
@@ -699,12 +888,19 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
         g.setColour(pal.borderLine);
         g.drawRoundedRectangle(card, 4.0f * scale, sd::ui::strokeWidth(sd::ui::kLineSub, scale));
 
+        const float captionFontH = juce::jmax(10.5f, 10.5f * scaleY);
+        const float lineH = captionFontH * 1.2f;
         g.setColour(pal.textDisabled);
-        g.setFont(lookAndFeel.displayFontPhysical(juce::jmax(9.5f, 10.0f * scaleY)));
-        g.drawText(caption, card.reduced(6.0f * scaleX, 5.0f * scaleY), juce::Justification::topLeft, false);
+        g.setFont(lookAndFeel.monoFontPhysical(captionFontH));
+        auto lineRect = card.reduced(6.0f * scaleX, 5.0f * scaleY).withHeight(lineH);
+        for (const char* line : captionLines)
+        {
+            g.drawText(line, lineRect, juce::Justification::centredLeft, false);
+            lineRect.translate(0.0f, lineH);
+        }
     };
-    drawReadoutCard(lblGr.getBounds(), "LEVELS");
-    drawReadoutCard(lblEffective.getBounds(), "GAIN / MACRO");
+    drawReadoutCard(grCardBounds, { "LEVELS" });
+    drawReadoutCard(effCardBounds, { "GAIN /", "MACRO" });
 }
 
 void SDBlastAudioProcessorEditor::resized()
@@ -768,33 +964,51 @@ void SDBlastAudioProcessorEditor::resized()
     const int ctrlW   = getWidth() - sidebarW;
     const int bandY   = optY + optH + juce::roundToInt(6.0f * scaleY);
     // Band height matches paint(): kHeaderBandH on the uniform
-    // scale, so the gap below the band stays 4 px.
-    const int knobTop = bandY + juce::roundToInt(sd::ui::kHeaderBandH * scale) + juce::roundToInt(4.0f * scaleY);
+    // scale with the same 15 px floor, so the gap below the
+    // band stays 4 px (review B4).
+    const int knobTop = bandY + juce::roundToInt(juce::jmax(15.0f, sd::ui::kHeaderBandH * scale))
+                      + juce::roundToInt(4.0f * scaleY);
     const int knobH   = getHeight() - knobTop - juce::roundToInt(8.0f * scaleY);
     const int colW    = ctrlW / 3;
 
     auto placeKnob = [this, scaleX, scaleY](LabeledKnob& k, juce::Rectangle<int> cell)
     {
-        const int lblH = juce::roundToInt(13.0f * scaleY);
+        // Label height floor 13 px: at the minimum window size
+        // 13 * 0.75 = 10 px would clip the floored 10.5 px label
+        // font (review D4).
+        const int lblH = juce::jmax(13, juce::roundToInt(13.0f * scaleY));
         // Value box 74x16 scaled (was 74x14). The 13 px floor is
         // kept: at the minimum window size (scaleY 0.75) the box
         // would be 12 px tall, below the 12.5 px font floor in
         // getLabelFont, and the value text could clip vertically.
         const int tbH  = juce::jmax(13, juce::roundToInt(16.0f * scaleY));
         const int tbW  = juce::jmax(60, juce::roundToInt(74.0f * scaleX));
-        k.label.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.0f, 11.0f * scaleY)));
+        k.label.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.5f, 11.0f * scaleY)));
         k.label.setBounds(cell.removeFromTop(lblH));
         k.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, tbW, tbH);
         k.slider.setBounds(cell);
     };
 
-    auto placeLabel = [this, scaleY](juce::Label& lbl, juce::Rectangle<int> cell)
+    auto placeLabel = [this, scaleY](juce::Label& lbl, juce::Rectangle<int> cell, int captionLines,
+                                     juce::Rectangle<int>& cardBounds)
     {
+        cardBounds = cell;
         // lblGr / lblEffective fonts follow the window size like the
         // knob labels (they were fixed at the constructor's 11.5f).
         // Physical getter: the size already includes scaleY.
-        lbl.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.0f, 11.5f * scaleY)));
-        lbl.setBounds(cell);
+        lbl.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.5f, 11.5f * scaleY)));
+        // Reserve the card caption height at the top of the cell
+        // (review B1): paint() draws the caption inside the card
+        // (card top inset 12 * scaleY, caption top pad 5 * scaleY,
+        // line height 1.2 * caption font). The value text centres
+        // in the remaining area, so caption and values do not
+        // overlap and the card's top/bottom spacing stays
+        // balanced for the one-line (LEVELS) and two-line
+        // (GAIN / MACRO) captions.
+        const float captionFontH = juce::jmax(10.5f, 10.5f * scaleY);
+        const int reserve = juce::roundToInt(12.0f * scaleY + 5.0f * scaleY
+                                             + captionFontH * 1.2f * static_cast<float>(captionLines));
+        lbl.setBounds(cell.withTrimmedTop(reserve));
     };
 
     const int rowGap = juce::roundToInt(4.0f * scaleY);
@@ -821,7 +1035,7 @@ void SDBlastAudioProcessorEditor::resized()
         col.removeFromTop(rowGap);
         auto row2 = col;
         placeKnob(knobOutput, row2.removeFromLeft(row2.getWidth() / 2));
-        placeLabel(lblGr,     row2);
+        placeLabel(lblGr,     row2, 1, grCardBounds);
     }
 
     // Column 3: 3. SUB & TONE (Sub Bypass / Input Drive / Macro + AG/Link readout)
@@ -833,38 +1047,36 @@ void SDBlastAudioProcessorEditor::resized()
         col.removeFromTop(rowGap);
         auto row2 = col;
         placeKnob(knobMacro,     row2.removeFromLeft(row2.getWidth() / 2));
-        placeLabel(lblEffective, row2);
+        placeLabel(lblEffective, row2, 2, effCardBounds);
     }
 }
 
 void SDBlastAudioProcessorEditor::syncLinkedKnobsToMacro()
 {
-    auto& apvts = audioProcessor.getAPVTS();
+    // Cached parameter pointers (review B2): no APVTS ID lookups
+    // on this per-frame path. The write still goes through
+    // writeLinkedParameterValue(id, ...) as before.
     const int character = static_cast<int>(std::round(
-        apvts.getParameter(SDBlastAudioProcessor::paramCharacter)->convertFrom0to1(
-            apvts.getParameter(SDBlastAudioProcessor::paramCharacter)->getValue())));
-    const float macro = apvts.getParameter(SDBlastAudioProcessor::paramMacro)->convertFrom0to1(
-        apvts.getParameter(SDBlastAudioProcessor::paramMacro)->getValue());
+        characterParam->convertFrom0to1(characterParam->getValue())));
+    const float macro = macroParam->convertFrom0to1(macroParam->getValue());
     const sdblast::MacroTargets targets = sdblast::macroTargets(character);
     const float macroFrac = macro * 0.01f;
 
-    auto syncParam = [&](bool linked, const juce::String& id, float targetPlain, const juce::Slider& sl)
+    auto syncParam = [this](bool linked, juce::RangedAudioParameter* p, const juce::String& id,
+                            float targetPlain, const juce::Slider& sl)
     {
-        if (!linked || sl.isMouseButtonDown())
+        if (!linked || sl.isMouseButtonDown() || p == nullptr)
             return;
-        if (auto* p = apvts.getParameter(id))
-        {
-            const float current = p->convertFrom0to1(p->getValue());
-            if (std::abs(current - targetPlain) > 0.05f)
-                audioProcessor.writeLinkedParameterValue(id, targetPlain);
-        }
+        const float current = p->convertFrom0to1(p->getValue());
+        if (std::abs(current - targetPlain) > 0.05f)
+            audioProcessor.writeLinkedParameterValue(id, targetPlain);
     };
 
-    syncParam(audioProcessor.isWarmLinked(), SDBlastAudioProcessor::paramWarmDrive,
+    syncParam(audioProcessor.isWarmLinked(), warmParam, SDBlastAudioProcessor::paramWarmDrive,
               targets.warm * macroFrac, knobWarm.slider);
-    syncParam(audioProcessor.isHardLinked(), SDBlastAudioProcessor::paramHardDrive,
+    syncParam(audioProcessor.isHardLinked(), hardParam, SDBlastAudioProcessor::paramHardDrive,
               targets.hard * macroFrac, knobHard.slider);
-    syncParam(audioProcessor.isCompLinked(), SDBlastAudioProcessor::paramCompAmount,
+    syncParam(audioProcessor.isCompLinked(), compParam, SDBlastAudioProcessor::paramCompAmount,
               targets.comp * macroFrac, knobComp.slider);
 }
 
@@ -874,12 +1086,11 @@ void SDBlastAudioProcessorEditor::timerCallback()
 
     // Macro link transitions are handled by the processor's APVTS
     // listener (host automation included, editor open or closed);
-    // the timer only syncs the display.
-    auto& apvts = audioProcessor.getAPVTS();
-    const float macroNow = apvts.getParameter(SDBlastAudioProcessor::paramMacro)->convertFrom0to1(
-        apvts.getParameter(SDBlastAudioProcessor::paramMacro)->getValue());
-    const float charNow = apvts.getParameter(SDBlastAudioProcessor::paramCharacter)->convertFrom0to1(
-        apvts.getParameter(SDBlastAudioProcessor::paramCharacter)->getValue());
+    // the timer only syncs the display. Parameter reads use the
+    // pointers cached in the constructor (review B2); the timer
+    // rate and the change detection below are unchanged.
+    const float macroNow = macroParam->convertFrom0to1(macroParam->getValue());
+    const float charNow = characterParam->convertFrom0to1(characterParam->getValue());
     const uint64_t restoreNow = audioProcessor.getStateRestoreCount();
     if (restoreNow != lastStateRestoreSeen)
     {
@@ -913,7 +1124,7 @@ void SDBlastAudioProcessorEditor::timerCallback()
     syncLinkedKnobsToMacro();
 
     // Update bypass dimming and Macro link indicators only when state changes.
-    const bool bypassedNow = apvts.getRawParameterValue(SDBlastAudioProcessor::paramBypass)->load(std::memory_order_relaxed) > 0.5f;
+    const bool bypassedNow = bypassRaw->load(std::memory_order_relaxed) > 0.5f;
     if (bypassedNow != lastBypassed)
     {
         lastBypassed = bypassedNow;

@@ -39,7 +39,9 @@ public:
         setColour(juce::PopupMenu::backgroundColourId, p.baseBg);
         setColour(juce::PopupMenu::textColourId, p.textMain);
         setColour(juce::PopupMenu::highlightedBackgroundColourId, p.mainAccent);
-        setColour(juce::PopupMenu::highlightedTextColourId, p.textInverted);
+        // White on mainAccent is only 2.33:1 contrast; the dark
+        // textMain on the orange highlight is readable (review D1).
+        setColour(juce::PopupMenu::highlightedTextColourId, p.textMain);
     }
 
     const sd::ui::ThemePalette& palette() const noexcept { return sd::ui::kPalette; }
@@ -91,13 +93,17 @@ public:
     juce::Font getComboBoxFont(juce::ComboBox& box) override
     {
         // Box height is physical pixels: physical getter (the cap
-        // is scaled explicitly).
-        return monoFontPhysical(juce::jlimit(10.0f, 14.0f * uiScale,
+        // is scaled explicitly). The 10.5 px floor (review D4)
+        // stays below the smallest combo height (top strip 14 px
+        // at the minimum window size, text area 12 px).
+        return monoFontPhysical(juce::jlimit(10.5f, 14.0f * uiScale,
                                              static_cast<float>(box.getHeight()) * 0.68f));
     }
 
     juce::Font getPopupMenuFont() override
     {
+        // Scale-aware with an 11 px floor, above the 10.5 px
+        // minimum (review D5: already compliant, kept as is).
         return monoFontPhysical(juce::jmax(11.0f, 13.0f * uiScale));
     }
 
@@ -117,10 +123,18 @@ public:
         const bool bipolar = static_cast<bool>(s.getProperties().getWithDefault("bipolar", false));
         const float center = juce::jlimit(0.0f, 1.0f,
             static_cast<float>(static_cast<double>(s.getProperties().getWithDefault("bipolarCenter", 0.5))));
+        // Pass the display render scale so drawKnob snaps the
+        // centre to a physical pixel centre (review priority 15).
+        // The bipolar centre tick in drawKnob sits at
+        // start + bipolarCenter * sweep, i.e. at the exact zero
+        // angle; for OUTPUT (bipolarCenter 24/36 = 0.667) the tick
+        // lands between dot 5 and dot 6 of the 9-dot grid, on the
+        // 0 dB angle (priority 16, header side).
+        const float renderScale = juce::Component::getApproximateScaleFactorForComponent(&s);
         sd::ui::drawKnob(g, juce::Rectangle<float>(static_cast<float>(x), static_cast<float>(y),
                                                    static_cast<float>(w), static_cast<float>(h)),
                          sliderPos, s.isMouseOverOrDragging(), s.isMouseButtonDown(),
-                         s.isEnabled(), bipolar, center);
+                         s.isEnabled(), bipolar, center, renderScale);
     }
 
     void drawButtonBackground(juce::Graphics& g, juce::Button& b, const juce::Colour&,
@@ -134,15 +148,31 @@ public:
                                      bounds.getHeight() * 0.45f);
         const bool on = b.getToggleState();
         const bool isDark = b.getProperties().getWithDefault("darkStyle", false);
+        // Single-action buttons (property "singleAction", e.g. RND)
+        // are distinguished from state toggles by shape (review
+        // D6): white fill, mainAccent frame and a filled triangle
+        // marker in the top-right corner. They never show the
+        // filled ON state.
+        const bool singleAction = static_cast<bool>(b.getProperties().getWithDefault("singleAction", false));
         const juce::Colour accent = isDark ? p.textMain : p.mainAccent;
         const juce::Colour border = b.isEnabled() ? accent : p.borderLine;
 
-        g.setColour(on ? border : p.baseBg);
+        g.setColour(on && !singleAction ? border : p.baseBg);
         g.fillRoundedRectangle(bounds, rad);
-        if (!on)
+        if (!on || singleAction)
         {
             g.setColour(border);
             g.drawRoundedRectangle(bounds, rad, sd::ui::kFrameLine * uiScale);
+        }
+        if (singleAction)
+        {
+            const float leg = juce::jmin(7.0f * uiScale, bounds.getHeight() * 0.45f);
+            const float rx = bounds.getRight() - 1.6f * uiScale;
+            const float ty = bounds.getY() + 1.6f * uiScale;
+            juce::Path marker;
+            marker.addTriangle(rx - leg, ty, rx, ty, rx, ty + leg);
+            g.setColour(b.isEnabled() ? p.mainAccent : p.borderLine);
+            g.fillPath(marker);
         }
     }
 
@@ -150,11 +180,23 @@ public:
     {
         const auto& p = palette();
         const bool on = b.getToggleState();
-        g.setColour(!b.isEnabled() ? p.textDisabled : on ? p.textInverted : p.textMain);
+        const bool isDark = b.getProperties().getWithDefault("darkStyle", false);
+        const bool singleAction = static_cast<bool>(b.getProperties().getWithDefault("singleAction", false));
+        // ON text on the mainAccent fill is textMain, not white
+        // (2.33:1, review D1); only the darkStyle fill (textMain
+        // background) keeps white text. Single-action buttons are
+        // white-filled, so their text is always textMain.
+        const juce::Colour onText = isDark ? p.textInverted : p.textMain;
+        g.setColour(!b.isEnabled() ? p.textDisabled
+                    : (on && !singleAction) ? onText : p.textMain);
         // Cap the font size so tall buttons do not get oversized text
         // that then truncates with "...". The size derives from the
-        // button height (physical pixels): physical getter.
-        const float fs = juce::jlimit(10.0f, 14.0f * uiScale,
+        // button height (physical pixels): physical getter. The
+        // 10.5 px floor (review D4) fits the smallest buttons (top
+        // strip 14 px high at the minimum window size; the widest
+        // label BYPASS measures 34 px at 10.5 px mono in a 41 px
+        // text area).
+        const float fs = juce::jlimit(10.5f, 14.0f * uiScale,
                                       static_cast<float>(b.getHeight()) * 0.52f);
         g.setFont(monoFontPhysical(fs));
         g.drawFittedText(b.getButtonText(), b.getLocalBounds().reduced(3, 1),

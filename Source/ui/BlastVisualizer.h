@@ -24,6 +24,20 @@ public:
     {
         setName("visualizer");
         setOpaque(false);
+        // Cache the raw parameter pointers once (review B2):
+        // sample() runs at 30 Hz and used to repeat APVTS ID
+        // lookups for every value. The APVTS owns the atomics
+        // for the whole processor lifetime.
+        auto& apvts = processor.getAPVTS();
+        rawMacro      = apvts.getRawParameterValue(SDBlastAudioProcessor::paramMacro);
+        rawInputDrive = apvts.getRawParameterValue(SDBlastAudioProcessor::paramInputDrive);
+        rawLpfCut     = apvts.getRawParameterValue(SDBlastAudioProcessor::paramLpfCutoff);
+        rawLpfRes     = apvts.getRawParameterValue(SDBlastAudioProcessor::paramLpfRes);
+        rawSubBypass  = apvts.getRawParameterValue(SDBlastAudioProcessor::paramSubBypass);
+        rawSubProtect = apvts.getRawParameterValue(SDBlastAudioProcessor::paramSubProtect);
+        rawCharacter  = apvts.getRawParameterValue(SDBlastAudioProcessor::paramCharacter);
+        rawBypass     = apvts.getRawParameterValue(SDBlastAudioProcessor::paramBypass);
+        rawThick      = apvts.getRawParameterValue(SDBlastAudioProcessor::paramThick);
     }
 
     void sample()
@@ -34,19 +48,18 @@ public:
         const float rawOut  = (heldOut > -99.9f) ? heldOut : processor.getOutPeakDb();
         const float rawGr   = processor.getGainReductionDb();
 
-        auto& apvts = processor.getAPVTS();
         const float warm       = processor.getEffectiveWarm();
         const float hard       = processor.getEffectiveHard();
         const float comp       = processor.getEffectiveComp();
-        const float macro      = apvts.getRawParameterValue(SDBlastAudioProcessor::paramMacro)->load(std::memory_order_relaxed);
-        const float inputDrive = apvts.getRawParameterValue(SDBlastAudioProcessor::paramInputDrive)->load(std::memory_order_relaxed);
-        const float lpfCut     = apvts.getRawParameterValue(SDBlastAudioProcessor::paramLpfCutoff)->load(std::memory_order_relaxed);
-        const float lpfRes     = apvts.getRawParameterValue(SDBlastAudioProcessor::paramLpfRes)->load(std::memory_order_relaxed);
-        const float subBypass  = apvts.getRawParameterValue(SDBlastAudioProcessor::paramSubBypass)->load(std::memory_order_relaxed);
-        const bool  subProt    = apvts.getRawParameterValue(SDBlastAudioProcessor::paramSubProtect)->load(std::memory_order_relaxed) > 0.5f;
-        const int   character  = static_cast<int>(apvts.getRawParameterValue(SDBlastAudioProcessor::paramCharacter)->load(std::memory_order_relaxed));
-        const bool  bypassed   = apvts.getRawParameterValue(SDBlastAudioProcessor::paramBypass)->load(std::memory_order_relaxed) > 0.5f;
-        const bool  thick      = apvts.getRawParameterValue(SDBlastAudioProcessor::paramThick)->load(std::memory_order_relaxed) > 0.5f;
+        const float macro      = rawMacro->load(std::memory_order_relaxed);
+        const float inputDrive = rawInputDrive->load(std::memory_order_relaxed);
+        const float lpfCut     = rawLpfCut->load(std::memory_order_relaxed);
+        const float lpfRes     = rawLpfRes->load(std::memory_order_relaxed);
+        const float subBypass  = rawSubBypass->load(std::memory_order_relaxed);
+        const bool  subProt    = rawSubProtect->load(std::memory_order_relaxed) > 0.5f;
+        const int   character  = static_cast<int>(rawCharacter->load(std::memory_order_relaxed));
+        const bool  bypassed   = rawBypass->load(std::memory_order_relaxed) > 0.5f;
+        const bool  thick      = rawThick->load(std::memory_order_relaxed) > 0.5f;
         const bool  preDriveOn = processor.isWarmLinked() || processor.isHardLinked();
 
         float nextIn  = (rawIn > smoothInDb)   ? rawIn  : (smoothInDb * 0.72f + rawIn * 0.28f);
@@ -125,14 +138,18 @@ public:
         const float sy = bounds.getHeight() / 158.0f;
         const float sc = juce::jmin(sx, sy);
 
-        // Header badge (top-left over top strip).
-        const float badgeH = 17.0f * sy;
+        // Header badge (top-left over top strip). Height floor
+        // 15 px and mono font with the 10.5 px floor (review D4:
+        // the badge was Audiowide 9.5 px). Text on the mainAccent
+        // fill is textMain (review D1); the bypassed grey fill
+        // keeps white text.
+        const float badgeH = juce::jmax(15.0f, 17.0f * sy);
         const float badgeW = juce::jmin(124.0f * sx, bounds.getWidth() * 0.35f);
         const auto badgeRect = juce::Rectangle<float>(bounds.getX() + 6.0f * sx, bounds.getY() + 5.0f * sy, badgeW, badgeH);
         g.setColour(cachedBypassed ? pal.textDisabled : pal.mainAccent);
         g.fillRoundedRectangle(badgeRect, badgeH * 0.5f);
-        g.setColour(pal.textInverted);
-        g.setFont(lookAndFeel.displayFontPhysical(9.5f * sc));
+        g.setColour(cachedBypassed ? pal.textInverted : pal.textMain);
+        g.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.5f, 10.5f * sc)));
         g.drawFittedText(cachedBypassed ? "BYPASSED" : "CRUSH & TONE",
                          badgeRect.reduced(6.0f * sx, 0.0f).toNearestInt(),
                          juce::Justification::centred, 1, 0.85f);
@@ -251,7 +268,7 @@ public:
             }
 
             g.setColour(pal.textDisabled);
-            g.setFont(lookAndFeel.monoFontPhysical(9.5f * sc));
+            g.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.5f, 10.5f * sc)));
             g.drawText("SHAPER", curveRect.reduced(4.0f * sx, 2.0f * sy), juce::Justification::topLeft, false);
             if (std::abs(cachedInputDrive) >= 0.5f)
             {
@@ -263,7 +280,7 @@ public:
 
         // --- Right Pane: Tone / Filter Response + Meters ---
         {
-            const float meterBarH = 14.0f * sy;
+            const float meterBarH = meterBarHeight(sy);
             const auto plotRect = snapRectEdges(toneRect.withTrimmedBottom(meterBarH + 4.0f * sy));
             const auto meterRect = juce::Rectangle<float>(toneRect.getX(), plotRect.getBottom() + 4.0f * sy,
                                                           toneRect.getWidth(), meterBarH);
@@ -291,7 +308,7 @@ public:
             g.strokePath(cachedToneStrokePath, sd::ui::strokeType(sd::ui::kLineMain, sc));
 
             g.setColour(pal.textDisabled);
-            g.setFont(lookAndFeel.monoFontPhysical(9.5f * sc));
+            g.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.5f, 10.5f * sc)));
             g.drawText("TONE / LPF", plotRect.reduced(4.0f * sx, 2.0f * sy), juce::Justification::topLeft, false);
 
             // No numeric GR readout here: the LEVELS card below the
@@ -316,7 +333,7 @@ public:
                     g.fillRect(r.getX() + subW, r.getY() + subW, fillW, r.getHeight() - 2.0f * subW);
                 }
                 g.setColour(pal.textMain);
-                g.setFont(lookAndFeel.monoFontPhysical(9.0f * sc));
+                g.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.5f, 10.5f * sc)));
                 g.drawText(tag, r.reduced(4.0f * sx, 0.0f), juce::Justification::centredLeft, false);
             };
 
@@ -331,6 +348,17 @@ public:
     }
 
 private:
+    // IN / OUT / GR mini-bar height (review B5): 14 px at base
+    // size with a 16 px floor, so the floored 10.5 px tag font
+    // keeps vertical margin at the minimum window size (the bar
+    // was 10.5 px tall there, exactly the font height). paint()
+    // and rebuildTonePath() share this so the cached tone path
+    // stays aligned with the stroked frame.
+    static float meterBarHeight(float sy) noexcept
+    {
+        return juce::jmax(16.0f, 14.0f * sy);
+    }
+
     float evalTransfer(float x) const noexcept
     {
         const float inGain = std::pow(10.0f, cachedInputDrive / 20.0f);
@@ -404,12 +432,12 @@ private:
 
     void rebuildTonePath(const juce::Rectangle<float>& toneRect)
     {
-        // Same trim as paint(): meterBarH (14 * sy) + 4 * sy gap,
+        // Same trim as paint(): meterBarHeight(sy) + 4 * sy gap,
         // with sy from the visualizer height (base 158).
         const float sy = static_cast<float>(getHeight()) / 158.0f;
         const float sc = juce::jmin(static_cast<float>(getWidth()) / 556.0f, sy);
         const float subW = sd::ui::strokeWidth(sd::ui::kLineSub, sc);
-        auto plotRect = toneRect.withTrimmedBottom(14.0f * sy + 4.0f * sy);
+        auto plotRect = toneRect.withTrimmedBottom(meterBarHeight(sy) + 4.0f * sy);
         // Same edge snapping as paint(), so the cached path aligns
         // with the stroked frame.
         plotRect.setX(sd::ui::snapForWidth(plotRect.getX(), subW));
@@ -500,6 +528,17 @@ private:
 
     SDBlastAudioProcessor& processor;
     RetroLookAndFeel& lookAndFeel;
+
+    // Raw parameter pointers cached in the constructor (B2).
+    std::atomic<float>* rawMacro = nullptr;
+    std::atomic<float>* rawInputDrive = nullptr;
+    std::atomic<float>* rawLpfCut = nullptr;
+    std::atomic<float>* rawLpfRes = nullptr;
+    std::atomic<float>* rawSubBypass = nullptr;
+    std::atomic<float>* rawSubProtect = nullptr;
+    std::atomic<float>* rawCharacter = nullptr;
+    std::atomic<float>* rawBypass = nullptr;
+    std::atomic<float>* rawThick = nullptr;
 
     float smoothInDb = -100.0f;
     float smoothOutDb = -100.0f;

@@ -191,6 +191,11 @@ private:
     LabeledKnob knobSubBypass, knobInput, knobMacro;
     juce::Label lblGr;
     juce::Label lblEffective;
+    // Full readout-card cells (the labels sit in the lower part
+    // of these, below the caption reserve; paint() draws the
+    // card frame and caption from these rects).
+    juce::Rectangle<int> grCardBounds;
+    juce::Rectangle<int> effCardBounds;
 
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> attachCharacter;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> attachOversampling;
@@ -220,13 +225,32 @@ private:
 
     // Cached sidebar decoration, split by fill colour and stroke
     // width so the line hierarchy (kLineMain / kLineMid / kLineSub)
-    // is kept. Rebuilt in resized() only.
-    juce::Path decorDarkFillPath;   // headerBandBg (rosette cells)
+    // is kept. Rebuilt in resized() only. The honeycomb rosette
+    // cells use their own fill / outline / inner-frame paths
+    // (review D3): accent cells subDecor, the rest white, outline
+    // and inner frame mainAccent. They are kept separate from
+    // decorMidStrokePath, which now carries only the diode
+    // symbols and circuit traces in white.
+    juce::Path decorRosetteAccentFillPath; // subDecor (accent cells)
+    juce::Path decorRosetteWhiteFillPath;  // textInverted (other cells)
+    juce::Path decorRosetteOutlinePath;    // mainAccent, kLineMid
+    juce::Path decorRosetteInnerPath;      // mainAccent, kLineSub
     juce::Path decorLightFillPath;  // textInverted
     juce::Path decorSubFillPath;    // subDecor
     juce::Path decorMainStrokePath; // textInverted, kLineMain
     juce::Path decorMidStrokePath;  // textInverted, kLineMid
     juce::Path decorAuxStrokePath;  // textInverted, kLineSub
+
+    // Parameter pointers cached once in the constructor so the
+    // 30 Hz timer does not repeat APVTS ID lookups every frame
+    // (review B2). The APVTS owns the parameters for the whole
+    // processor lifetime, so the pointers stay valid.
+    juce::RangedAudioParameter* macroParam = nullptr;
+    juce::RangedAudioParameter* characterParam = nullptr;
+    juce::RangedAudioParameter* warmParam = nullptr;
+    juce::RangedAudioParameter* hardParam = nullptr;
+    juce::RangedAudioParameter* compParam = nullptr;
+    std::atomic<float>* bypassRaw = nullptr;
 
     // Set at the end of the constructor; resized() returns early until then.
     bool uiReady = false;
