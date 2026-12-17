@@ -7,7 +7,8 @@
 #include <atomic>
 
 class SDBlastAudioProcessor : public juce::AudioProcessor,
-                              private juce::AudioProcessorValueTreeState::Listener
+                              private juce::AudioProcessorValueTreeState::Listener,
+                              private juce::AsyncUpdater
 {
 public:
     SDBlastAudioProcessor();
@@ -32,10 +33,18 @@ public:
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
 
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram(int) override {}
-    const juce::String getProgramName(int) override { return {}; }
+    // Factory programs (VST3 Program API): the 12 built-in presets
+    // are exposed to the host (REAPER preset menu / program change)
+    // via getNumPresets() / getPresetName() / applyPresetByIndex().
+    // Custom state (savedPresetIndex == -1) has no program number,
+    // so getCurrentProgram() reports 0 there; setCurrentProgram()
+    // guards the host echo after a Custom state restore (see the
+    // .cpp) so restoring Custom does not re-apply Default.
+    int getNumPrograms() override;
+    int getCurrentProgram() override;
+    void setCurrentProgram(int index) override;
+    const juce::String getProgramName(int index) override;
+    // Factory presets are read-only: renaming is a no-op.
     void changeProgramName(int, const juce::String&) override {}
 
     void getStateInformation(juce::MemoryBlock& destData) override;
@@ -79,8 +88,10 @@ public:
     // unlinks all three (the preset values are explicit).
     void applyPresetByIndex(int presetIndex);
     // Writes a linked Warm/Hard/Comp parameter to its Macro target
-    // (editor display sync) with the link watch suppressed and a
-    // change gesture around the host notification.
+    // (Macro-link sync) with the link watch suppressed and a
+    // change gesture around the host notification. Called from the
+    // message thread only (handleAsyncUpdate); the editor timer
+    // only moves the knob display (dontSendNotification).
     void writeLinkedParameterValue(const juce::String& paramId, float plainValue);
 
     // A/B slots (SD-Verb pattern): full APVTS snapshots plus the
@@ -130,6 +141,19 @@ public:
 private:
     juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void parameterChanged(const juce::String& parameterID, float newValue) override;
+
+    // Macro-link host sync (AsyncUpdater): parameterChanged() runs
+    // on any thread (host automation can arrive on the audio
+    // thread), so it only records the change and triggers this
+    // update. handleAsyncUpdate() runs on the message thread and
+    // writes the linked Warm/Hard/Comp parameters to their Macro
+    // targets once (AsyncUpdater coalesces repeated triggers
+    // during a drag). Link flags are re-read when it fires, so a
+    // preset apply / unlink in between is honoured. With the
+    // editor closed the host parameters now follow Macro too;
+    // before, only the editor timer wrote them.
+    void handleAsyncUpdate() override;
+    void syncLinkedParametersToMacro();
 
     // Shared implementation for processBlock / processBlockBypassed.
     // forceBypass is true when the host bypassed the plugin (the
@@ -185,6 +209,11 @@ private:
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> osMixSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> osOutputGainSmoothed;
     bool osSmoothersPrimed = false;
+    // Output-gain (dB -> linear) cache for the oversampling path:
+    // std::pow runs only when outputDb changed, not every block.
+    float outputGainCacheDb = 0.0f;
+    float outputGainCacheLin = 1.0f;
+    bool outputGainCacheValid = false;
 
     // Bypass crossfade: 1.0 = active (wet), 0.0 = bypassed
     // (latency-aligned dry), 10 ms linear ramp. While the ramp is
@@ -213,12 +242,18 @@ private:
     std::atomic<bool> linkWarm { false };
     std::atomic<bool> linkHard { false };
     std::atomic<bool> linkComp { false };
-    std::atomic<float> effectiveWarm { 15.0f };
+    std::atomic<float> effectiveWarm { 25.0f };
     std::atomic<float> effectiveHard { 0.0f };
     std::atomic<float> effectiveComp { 25.0f };
 
     std::atomic<int> savedPresetIndex { 0 };
     std::atomic<uint64_t> stateRestoreCount { 0 };
+    // Set by setStateInformation() when a Custom state (preset
+    // index -1) was restored: the next setCurrentProgram(0) is
+    // the host echoing getCurrentProgram() (which reports 0 for
+    // Custom) and must not re-apply Default. Consumed by that
+    // one call; cleared by any explicit preset application.
+    bool ignoreNextProgramZeroAfterRestore = false;
     std::atomic<float> inPeakDb { -100.0f };
     std::atomic<float> outPeakDb { -100.0f };
     std::atomic<float> heldInPeakDb { -100.0f };

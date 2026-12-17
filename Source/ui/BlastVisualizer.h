@@ -4,8 +4,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <iomanip>
-#include <sstream>
 #include "../BlastEngine.h"
 #include "../PluginProcessor.h"
 #include "RetroLookAndFeel.h"
@@ -260,7 +258,7 @@ public:
             if (!cachedBypassed && smoothInDb > -60.0f)
             {
                 const float inAmp = juce::jlimit(0.0f, 1.0f, std::pow(10.0f, smoothInDb / 20.0f));
-                const float outAmp = juce::jlimit(-1.0f, 1.0f, evalTransfer(inAmp));
+                const float outAmp = juce::jlimit(-1.0f, 1.0f, evalTransfer(inAmp, transferCoeffs()));
                 const float bx = curveRect.getCentreX() + inAmp * (curveRect.getWidth() * 0.48f);
                 const float by = curveRect.getCentreY() - outAmp * (curveRect.getHeight() * 0.46f);
                 g.setColour(pal.textMain);
@@ -272,9 +270,9 @@ public:
             g.drawText("SHAPER", curveRect.reduced(4.0f * sx, 2.0f * sy), juce::Justification::topLeft, false);
             if (std::abs(cachedInputDrive) >= 0.5f)
             {
-                std::ostringstream ds;
-                ds << (cachedInputDrive > 0.0f ? "+" : "") << std::fixed << std::setprecision(1) << cachedInputDrive << " dB";
-                g.drawText(juce::String(ds.str()), curveRect.reduced(4.0f * sx, 2.0f * sy), juce::Justification::topRight, false);
+                juce::String driveText = juce::String(cachedInputDrive > 0.0f ? "+" : "")
+                    + juce::String(cachedInputDrive, 1) + " dB";
+                g.drawText(driveText, curveRect.reduced(4.0f * sx, 2.0f * sy), juce::Justification::topRight, false);
             }
         }
 
@@ -359,29 +357,51 @@ private:
         return juce::jmax(16.0f, 14.0f * sy);
     }
 
-    float evalTransfer(float x) const noexcept
+    // Loop-invariant crush constants for evalTransfer(): the
+    // input gain, Macro pre-drive and Hard clip limits depend
+    // only on the cached parameter values, not on the input x,
+    // so rebuildCurvePath() computes them once instead of once
+    // per point (45x std::pow -> 2x).
+    struct TransferCoeffs
     {
-        const float inGain = std::pow(10.0f, cachedInputDrive / 20.0f);
+        float inGain = 1.0f;
+        float preDrive = 1.0f;
+        float warmW = 0.0f;
+        float hardW = 0.0f;
+        float driveSum = 0.0f;
+        float hGain = 1.0f;
+        float hPos = 1.0f;
+        float hNeg = 0.75f;
+    };
+
+    TransferCoeffs transferCoeffs() const noexcept
+    {
+        TransferCoeffs c;
+        c.inGain = std::pow(10.0f, cachedInputDrive / 20.0f);
         const float macroFrac = cachedPreDriveOn ? (cachedMacro * 0.01f) : 0.0f;
-        const float preDrive = std::pow(10.0f, (12.0f * macroFrac * macroFrac * macroFrac) / 20.0f);
-        const float driveIn = x * inGain * preDrive;
+        c.preDrive = std::pow(10.0f, (12.0f * macroFrac * macroFrac * macroFrac) / 20.0f);
+        c.warmW = cachedWarm * 0.01f;
+        c.hardW = cachedHard * 0.01f;
+        c.driveSum = c.warmW + c.hardW;
+        c.hGain = (1.0f + c.hardW * 2.5f) * ((cachedChar == 3) ? 1.2f : 1.0f);
+        c.hPos = 1.0f - 0.7f * c.hardW;
+        c.hNeg = c.hPos * 0.75f;
+        return c;
+    }
 
-        const float warmW = cachedWarm * 0.01f;
-        const float hardW = cachedHard * 0.01f;
-        const float driveSum = warmW + hardW;
-        float out = x * inGain;
-        if (driveSum > 0.0f)
+    float evalTransfer(float x, const TransferCoeffs& c) const noexcept
+    {
+        const float driveIn = x * c.inGain * c.preDrive;
+        float out = x * c.inGain;
+        if (c.driveSum > 0.0f)
         {
-            const float w = (warmW > 0.0f) ? BlastEngine::warmShape(driveIn, warmW, cachedChar) : out;
-            const float hGain = (1.0f + hardW * 2.5f) * ((cachedChar == 3) ? 1.2f : 1.0f);
-            const float hPos = 1.0f - 0.7f * hardW;
-            const float hNeg = hPos * 0.75f;
-            const float h = (hardW > 0.0f) ? std::clamp(driveIn * hGain, -hNeg, hPos) : out;
+            const float w = (c.warmW > 0.0f) ? BlastEngine::warmShape(driveIn, c.warmW, cachedChar) : out;
+            const float h = (c.hardW > 0.0f) ? std::clamp(driveIn * c.hGain, -c.hNeg, c.hPos) : out;
 
-            if (driveSum <= 1.0f)
-                out = (1.0f - driveSum) * out + warmW * w + hardW * h;
+            if (c.driveSum <= 1.0f)
+                out = (1.0f - c.driveSum) * out + c.warmW * w + c.hardW * h;
             else
-                out = (warmW * w + hardW * h) / driveSum;
+                out = (c.warmW * w + c.hardW * h) / c.driveSum;
         }
         if (cachedThick)
             out = (out * 1.18f) / (1.0f + 0.18f * std::abs(out));
@@ -392,10 +412,11 @@ private:
     {
         cachedCurvePath.clear();
         constexpr int kPts = 45;
+        const TransferCoeffs c = transferCoeffs();
         for (int i = 0; i < kPts; ++i)
         {
             const float xNorm = -1.0f + 2.0f * static_cast<float>(i) / static_cast<float>(kPts - 1);
-            const float yNorm = juce::jlimit(-1.05f, 1.05f, evalTransfer(xNorm));
+            const float yNorm = juce::jlimit(-1.05f, 1.05f, evalTransfer(xNorm, c));
             const float px = r.getCentreX() + xNorm * (r.getWidth() * 0.48f);
             const float py = r.getCentreY() - yNorm * (r.getHeight() * 0.46f);
             if (i == 0)

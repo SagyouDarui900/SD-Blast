@@ -213,9 +213,15 @@ private:
     // Sidebar readout cache (updated by the timer, drawn by paint()).
     float lastMacroVal = 30.0f;
     int lastCharacterIdx = 0;
-    float lastWarmEff = 15.0f;
+    float lastWarmEff = 25.0f;
     float lastHardEff = 0.0f;
     float lastCompEff = 25.0f;
+    // "W25% H0% C25%" text for paint(), rebuilt by the timer
+    // only when an effective value changes (not per paint()).
+    juce::String cachedEffText { "W25% H0% C25%" };
+    // Sidebar width in pixels, set by resized() (paint() derives
+    // it locally); the timer repaints only this region.
+    int sidebarW_ = 164;
     bool lastBypassed = false;
     int lastLinkMask = -1;
     int lastGrTenths = -9999;
@@ -247,9 +253,6 @@ private:
     // processor lifetime, so the pointers stay valid.
     juce::RangedAudioParameter* macroParam = nullptr;
     juce::RangedAudioParameter* characterParam = nullptr;
-    juce::RangedAudioParameter* warmParam = nullptr;
-    juce::RangedAudioParameter* hardParam = nullptr;
-    juce::RangedAudioParameter* compParam = nullptr;
     std::atomic<float>* bypassRaw = nullptr;
 
     // Set at the end of the constructor; resized() returns early until then.

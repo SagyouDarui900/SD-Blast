@@ -1,7 +1,5 @@
 #include "PluginEditor.h"
 #include <cmath>
-#include <iomanip>
-#include <sstream>
 
 // SD-Verb-style editor: 720x500, fixed aspect ratio, 164 px left
 // sidebar with honeycomb decor, rotary knobs (RetroSlider) in three
@@ -48,10 +46,9 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
     {
         const int idx = comboPreset.getSelectedId() - 1;
         if (idx >= 0)
-        {
+            // applyPresetByIndex() sets the saved preset index
+            // itself (and calls updateHostDisplay()).
             audioProcessor.applyPresetByIndex(idx);
-            audioProcessor.setSavedPresetIndex(idx);
-        }
     };
     addAndMakeVisible(comboPreset);
 
@@ -217,9 +214,6 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
     // instead of repeated APVTS ID lookups.
     macroParam     = apvts.getParameter(SDBlastAudioProcessor::paramMacro);
     characterParam = apvts.getParameter(SDBlastAudioProcessor::paramCharacter);
-    warmParam      = apvts.getParameter(SDBlastAudioProcessor::paramWarmDrive);
-    hardParam      = apvts.getParameter(SDBlastAudioProcessor::paramHardDrive);
-    compParam      = apvts.getParameter(SDBlastAudioProcessor::paramCompAmount);
     bypassRaw      = apvts.getRawParameterValue(SDBlastAudioProcessor::paramBypass);
 
     lastStateRestoreSeen = audioProcessor.getStateRestoreCount();
@@ -785,11 +779,7 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
     // measures 96.4 px and fits.
     g.setColour(pal.textMain);
     g.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.5f, 10.5f * scale)));
-    std::ostringstream eff;
-    eff << "W" << std::fixed << std::setprecision(0) << lastWarmEff
-        << "% H" << std::fixed << std::setprecision(0) << lastHardEff
-        << "% C" << std::fixed << std::setprecision(0) << lastCompEff << "%";
-    g.drawFittedText(juce::String(eff.str()),
+    g.drawFittedText(cachedEffText,
                      juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(186.0f * scaleY),
                                           juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(15.0f * scaleY)),
                      juce::Justification::centredLeft, 1, 0.80f);
@@ -916,6 +906,7 @@ void SDBlastAudioProcessorEditor::resized()
     lookAndFeel.setUiScale(scale);
 
     const int sidebarW = juce::roundToInt(sd::ui::kSidebarW * scaleX);
+    sidebarW_ = sidebarW;
     const int visH     = juce::roundToInt(static_cast<float>(kVisHeight) * scaleY);
 
     // Top-right Visualizer.
@@ -1053,31 +1044,33 @@ void SDBlastAudioProcessorEditor::resized()
 
 void SDBlastAudioProcessorEditor::syncLinkedKnobsToMacro()
 {
-    // Cached parameter pointers (review B2): no APVTS ID lookups
-    // on this per-frame path. The write still goes through
-    // writeLinkedParameterValue(id, ...) as before.
+    // Display sync only (no host writes): the linked Warm / Hard /
+    // Comp knob positions follow the Macro targets so dragging an
+    // individual knob afterwards starts smoothly from the current
+    // effective value without jumping. The host parameter values
+    // themselves are written once per Macro / Character change by
+    // the processor (AsyncUpdater, message thread), so this works
+    // with the editor closed too. Cached parameter pointers
+    // (review B2): no APVTS ID lookups on this per-frame path.
     const int character = static_cast<int>(std::round(
         characterParam->convertFrom0to1(characterParam->getValue())));
     const float macro = macroParam->convertFrom0to1(macroParam->getValue());
     const sdblast::MacroTargets targets = sdblast::macroTargets(character);
     const float macroFrac = macro * 0.01f;
 
-    auto syncParam = [this](bool linked, juce::RangedAudioParameter* p, const juce::String& id,
-                            float targetPlain, const juce::Slider& sl)
+    auto syncParam = [](bool linked, float targetPlain, juce::Slider& sl)
     {
-        if (!linked || sl.isMouseButtonDown() || p == nullptr)
+        if (!linked || sl.isMouseButtonDown())
             return;
-        const float current = p->convertFrom0to1(p->getValue());
-        if (std::abs(current - targetPlain) > 0.05f)
-            audioProcessor.writeLinkedParameterValue(id, targetPlain);
+        // dontSendNotification: move the knob display only; the
+        // SliderAttachment must not write the parameter (that is
+        // the processor's job now).
+        sl.setValue(targetPlain, juce::dontSendNotification);
     };
 
-    syncParam(audioProcessor.isWarmLinked(), warmParam, SDBlastAudioProcessor::paramWarmDrive,
-              targets.warm * macroFrac, knobWarm.slider);
-    syncParam(audioProcessor.isHardLinked(), hardParam, SDBlastAudioProcessor::paramHardDrive,
-              targets.hard * macroFrac, knobHard.slider);
-    syncParam(audioProcessor.isCompLinked(), compParam, SDBlastAudioProcessor::paramCompAmount,
-              targets.comp * macroFrac, knobComp.slider);
+    syncParam(audioProcessor.isWarmLinked(), targets.warm * macroFrac, knobWarm.slider);
+    syncParam(audioProcessor.isHardLinked(), targets.hard * macroFrac, knobHard.slider);
+    syncParam(audioProcessor.isCompLinked(), targets.comp * macroFrac, knobComp.slider);
 }
 
 void SDBlastAudioProcessorEditor::timerCallback()
@@ -1162,7 +1155,12 @@ void SDBlastAudioProcessorEditor::timerCallback()
         lastWarmEff = warmEff;
         lastHardEff = hardEff;
         lastCompEff = compEff;
-        repaint();
+        cachedEffText = juce::String("W") + juce::String(lastWarmEff, 0)
+            + "% H" + juce::String(lastHardEff, 0)
+            + "% C" + juce::String(lastCompEff, 0) + "%";
+        // Only the sidebar readouts changed: repaint the sidebar
+        // region, not the whole editor.
+        repaint(0, 0, sidebarW_, getHeight());
     }
 
     float grDbVal = audioProcessor.getGainReductionDb();
@@ -1175,13 +1173,12 @@ void SDBlastAudioProcessorEditor::timerCallback()
     {
         lastGrTenths = grTenths;
         lastOutTenths = outTenths;
-        std::ostringstream ss;
-        ss << "GR -" << std::fixed << std::setprecision(1) << grDbVal << " dB\nOUT ";
+        juce::String text = juce::String("GR -") + juce::String(grDbVal, 1) + " dB\nOUT ";
         if (outTenths <= -1000)
-            ss << "-inf dB";
+            text += "-inf dB";
         else
-            ss << std::fixed << std::setprecision(1) << outDb << " dB";
-        lblGr.setText(juce::String(ss.str()), juce::dontSendNotification);
+            text += juce::String(outDb, 1) + " dB";
+        lblGr.setText(text, juce::dontSendNotification);
     }
 
     float agDb = audioProcessor.getAutoGainDb();
@@ -1199,9 +1196,9 @@ void SDBlastAudioProcessorEditor::timerCallback()
         linkTag = linkTag.trimEnd();
         if (linkTag.isEmpty()) linkTag = "MANUAL";
 
-        std::ostringstream eff;
-        eff << "AG " << (agDb >= 0.0f ? "+" : "") << std::fixed << std::setprecision(1) << agDb
-            << " dB\n" << (linkMask != 0 ? "LINK: " : "") << linkTag.toStdString();
-        lblEffective.setText(juce::String(eff.str()), juce::dontSendNotification);
+        juce::String effText = juce::String("AG ") + (agDb >= 0.0f ? "+" : "")
+            + juce::String(agDb, 1) + " dB\n"
+            + (linkMask != 0 ? "LINK: " : "") + linkTag;
+        lblEffective.setText(effText, juce::dontSendNotification);
     }
 }

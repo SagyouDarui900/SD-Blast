@@ -26,8 +26,21 @@ namespace
 void setPlain(juce::AudioProcessorValueTreeState& apvts, const juce::String& id, float plain)
 {
     if (auto* p = apvts.getParameter(id))
+    {
+        // Change gesture around the host notification so a preset
+        // apply records as automation / Undo events. Note: this
+        // still produces one gesture per parameter (14 per preset
+        // apply), so the host may record them as separate Undo
+        // steps; grouping a preset apply into a single Undo unit
+        // is not done here.
+        p->beginChangeGesture();
         p->setValueNotifyingHost(p->convertTo0to1(plain));
+        p->endChangeGesture();
+    }
 }
+
+// -0.2 dB in linear gain, precomputed: std::pow(10, -0.2/20).
+constexpr float kMinus02dBLin = 0.97723722f;
 
 void updateAtomicMax(std::atomic<float>& target, float value) noexcept
 {
@@ -68,41 +81,146 @@ SDBlastAudioProcessor::SDBlastAudioProcessor()
 
     // Macro link watch (spec 5.2) in the processor, so host
     // automation behaves the same with the editor closed.
+    // All tone parameters except bypass are watched: any of them
+    // changing marks the state Custom (savedPresetIndex = -1).
+    // Bypass is excluded: toggling it does not change the tone,
+    // so it must not clear the preset name. The Macro link
+    // decisions (noteMacroEdit / noteManualEdit) still only
+    // consider macro / character / warm_drive / hard_drive /
+    // comp_amount; the other parameters leave the link flags
+    // untouched (noteManualEdit is a no-op for them).
     apvts.addParameterListener(paramMacro, this);
     apvts.addParameterListener(paramCharacter, this);
+    apvts.addParameterListener(paramInputDrive, this);
+    apvts.addParameterListener(paramSubProtect, this);
+    apvts.addParameterListener(paramSubBypass, this);
+    apvts.addParameterListener(paramLowMono, this);
     apvts.addParameterListener(paramWarmDrive, this);
     apvts.addParameterListener(paramHardDrive, this);
+    apvts.addParameterListener(paramLpfCutoff, this);
+    apvts.addParameterListener(paramLpfRes, this);
     apvts.addParameterListener(paramCompAmount, this);
+    apvts.addParameterListener(paramThick, this);
+    apvts.addParameterListener(paramOversampling, this);
+    apvts.addParameterListener(paramAutoGain, this);
+    apvts.addParameterListener(paramSafetyCeiling, this);
+    apvts.addParameterListener(paramMix, this);
+    apvts.addParameterListener(paramOutput, this);
 }
 
 SDBlastAudioProcessor::~SDBlastAudioProcessor()
 {
+    cancelPendingUpdate();
     apvts.removeParameterListener(paramMacro, this);
     apvts.removeParameterListener(paramCharacter, this);
+    apvts.removeParameterListener(paramInputDrive, this);
+    apvts.removeParameterListener(paramSubProtect, this);
+    apvts.removeParameterListener(paramSubBypass, this);
+    apvts.removeParameterListener(paramLowMono, this);
     apvts.removeParameterListener(paramWarmDrive, this);
     apvts.removeParameterListener(paramHardDrive, this);
+    apvts.removeParameterListener(paramLpfCutoff, this);
+    apvts.removeParameterListener(paramLpfRes, this);
     apvts.removeParameterListener(paramCompAmount, this);
+    apvts.removeParameterListener(paramThick, this);
+    apvts.removeParameterListener(paramOversampling, this);
+    apvts.removeParameterListener(paramAutoGain, this);
+    apvts.removeParameterListener(paramSafetyCeiling, this);
+    apvts.removeParameterListener(paramMix, this);
+    apvts.removeParameterListener(paramOutput, this);
 }
 
 void SDBlastAudioProcessor::parameterChanged(const juce::String& parameterID, float)
 {
     // May be called synchronously on the audio thread (host
-    // automation): only atomic stores here.
+    // automation): only atomic stores here, plus an AsyncUpdater
+    // trigger (lock-free post). The linked-parameter host write
+    // itself happens on the message thread in handleAsyncUpdate().
     if (suppressLinkWatch.load(std::memory_order_relaxed) > 0)
         return;
     if (parameterID == paramMacro || parameterID == paramCharacter)
+    {
         noteMacroEdit();
+        triggerAsyncUpdate();
+    }
     else
+    {
         noteManualEdit(parameterID);
+    }
     setSavedPresetIndex(-1);
+}
+
+void SDBlastAudioProcessor::handleAsyncUpdate()
+{
+    syncLinkedParametersToMacro();
+}
+
+void SDBlastAudioProcessor::syncLinkedParametersToMacro()
+{
+    // Message thread only. Link flags and Macro / Character are
+    // re-read here (not at trigger time): a preset apply or an
+    // unlink between the trigger and this call is honoured.
+    const int character = static_cast<int>(std::round(pCharacter->load(std::memory_order_relaxed)));
+    const float macro = pMacro->load(std::memory_order_relaxed);
+    const sdblast::MacroTargets targets = sdblast::macroTargets(character);
+    const float macroFrac = macro * 0.01f;
+    if (linkWarm.load(std::memory_order_relaxed))
+        writeLinkedParameterValue(paramWarmDrive, targets.warm * macroFrac);
+    if (linkHard.load(std::memory_order_relaxed))
+        writeLinkedParameterValue(paramHardDrive, targets.hard * macroFrac);
+    if (linkComp.load(std::memory_order_relaxed))
+        writeLinkedParameterValue(paramCompAmount, targets.comp * macroFrac);
 }
 
 void SDBlastAudioProcessor::applyPresetByIndex(int presetIndex)
 {
+    if (presetIndex < 0 || presetIndex >= getNumPresets())
+        return;
+    ignoreNextProgramZeroAfterRestore = false;
     suppressLinkWatch.fetch_add(1, std::memory_order_relaxed);
     applyPreset(apvts, presetIndex);
     suppressLinkWatch.fetch_sub(1, std::memory_order_relaxed);
     notePresetApplied();
+    // applyPresetByIndex owns the preset index (the editor combo
+    // and setCurrentProgram() used to set it separately and could
+    // forget to); setStateInformation() never calls this, so
+    // there is no interference with state restore.
+    setSavedPresetIndex(presetIndex);
+    updateHostDisplay();
+}
+
+int SDBlastAudioProcessor::getNumPrograms()
+{
+    return getNumPresets();
+}
+
+int SDBlastAudioProcessor::getCurrentProgram()
+{
+    const int idx = savedPresetIndex.load(std::memory_order_relaxed);
+    // Custom (-1) has no program number; 0 is reported so the
+    // host has a valid index. setCurrentProgram() guards the
+    // restore echo that would otherwise re-apply Default here.
+    return (idx >= 0 && idx < getNumPresets()) ? idx : 0;
+}
+
+void SDBlastAudioProcessor::setCurrentProgram(int index)
+{
+    if (index < 0 || index >= getNumPresets())
+        return;
+    if (ignoreNextProgramZeroAfterRestore)
+    {
+        ignoreNextProgramZeroAfterRestore = false;
+        if (index == 0)
+            return; // host echoing getCurrentProgram() after a Custom restore
+    }
+    if (index == savedPresetIndex.load(std::memory_order_relaxed))
+        return; // already on this preset; avoid a redundant re-apply
+    applyPresetByIndex(index);
+}
+
+const juce::String SDBlastAudioProcessor::getProgramName(int index)
+{
+    return getPresetName(index);
 }
 
 void SDBlastAudioProcessor::writeLinkedParameterValue(const juce::String& paramId, float plainValue)
@@ -252,7 +370,7 @@ juce::String SDBlastAudioProcessor::getPresetName(int presetIndex)
         case 9:  return "Acid Reso";
         case 10: return "Vocal Grit";
         case 11: return "Lo-Fi Crush";
-        default: return "Default";
+        default: return {}; // out of range: no name (was "Default")
     }
 }
 
@@ -276,11 +394,13 @@ void SDBlastAudioProcessor::applyPreset(juce::AudioProcessorValueTreeState& apvt
         setPlain(apvts, paramLowMono, lowMono ? 1.0f : 0.0f);
         setPlain(apvts, paramLpfRes, lpfRes);
         setPlain(apvts, paramThick, thick ? 1.0f : 0.0f);
-        setPlain(apvts, paramOversampling, 1.0f); // 2x
+        // Oversampling / safety ceiling / output / bypass are the
+        // user's current setup, not part of a preset: a preset
+        // switch must not reset OS 1x/4x to 2x, clear an output
+        // trim, re-enable the ceiling, or un-bypass the plugin.
+        // (autoGain above still follows the preset argument:
+        // Gabber Kick / Drum Smash off, the rest on.)
         setPlain(apvts, paramAutoGain, autoGain ? 1.0f : 0.0f);
-        setPlain(apvts, paramSafetyCeiling, 1.0f); // -0.2 dB
-        setPlain(apvts, paramOutput, 0.0f);
-        setPlain(apvts, paramBypass, 0.0f);
     };
     switch (presetIndex)
     {
@@ -443,25 +563,25 @@ void SDBlastAudioProcessor::processCommon(juce::AudioBuffer<float>& buffer, juce
     if (numSamples == 0 || buffer.getNumChannels() < 2)
         return;
 
-    // Non-finite input guard: a NaN would poison the envelope
-    // followers and never recover.
+    // Non-finite input guard + input peak (pre-processing) for
+    // the meter, in a single pass: the guard zeroes a non-finite
+    // sample before the peak reads it, so the order (and the
+    // result) is unchanged from the former two-pass version. A
+    // NaN would poison the envelope followers and never recover.
+    float inPeak = 0.0f;
     for (int ch = 0; ch < 2; ++ch)
     {
         auto* data = buffer.getWritePointer(ch);
         for (int i = 0; i < numSamples; ++i)
         {
-            if (!std::isfinite(data[i]))
+            float v = data[i];
+            if (!std::isfinite(v))
+            {
+                v = 0.0f;
                 data[i] = 0.0f;
+            }
+            inPeak = std::max(inPeak, std::abs(v));
         }
-    }
-
-    // Input peak (pre-processing) for the meter.
-    float inPeak = 0.0f;
-    for (int ch = 0; ch < 2; ++ch)
-    {
-        const auto* data = buffer.getReadPointer(ch);
-        for (int i = 0; i < numSamples; ++i)
-            inPeak = std::max(inPeak, std::abs(data[i]));
     }
     const float inDb = (inPeak > 1e-9f) ? 20.0f * std::log10(inPeak) : -100.0f;
     inPeakDb.store(inDb, std::memory_order_relaxed);
@@ -627,7 +747,17 @@ void SDBlastAudioProcessor::processCommon(juce::AudioBuffer<float>& buffer, juce
         // them for a later switch back to 1x. Mix / Output here are
         // smoothed per sample (10 ms) against zipper noise.
         const float mixTarget = std::clamp(settings.mix * 0.01f, 0.0f, 1.0f);
-        const float outputGainTarget = std::pow(10.0f, settings.outputDb / 20.0f);
+        // Output gain (dB -> linear) is cached: std::pow runs
+        // only when outputDb changed, not every block. (The 1x
+        // path never computes it here; the engine smoother owns
+        // the output gain there.)
+        if (!outputGainCacheValid || settings.outputDb != outputGainCacheDb)
+        {
+            outputGainCacheDb = settings.outputDb;
+            outputGainCacheLin = std::pow(10.0f, settings.outputDb / 20.0f);
+            outputGainCacheValid = true;
+        }
+        const float outputGainTarget = outputGainCacheLin;
         if (!osSmoothersPrimed)
         {
             osMixSmoothed.setCurrentAndTargetValue(mixTarget);
@@ -675,12 +805,11 @@ void SDBlastAudioProcessor::processCommon(juce::AudioBuffer<float>& buffer, juce
             // Final safety clamp on the wet signal before mixing and output trim.
             if (settings.safetyCeiling == 1)
             {
-                const float clampLin = std::pow(10.0f, -0.2f / 20.0f);
                 for (int ch = 0; ch < 2; ++ch)
                 {
                     auto* data = buffer.getWritePointer(ch) + offset;
                     for (int i = 0; i < chunk; ++i)
-                        data[i] = std::clamp(data[i], -clampLin, clampLin);
+                        data[i] = std::clamp(data[i], -kMinus02dBLin, kMinus02dBLin);
                 }
             }
 
@@ -761,6 +890,13 @@ void SDBlastAudioProcessor::setStateInformation(const void* data, int sizeInByte
         else
             setSavedPresetIndex(-1);
 
+        // Custom restore: the host may call
+        // setCurrentProgram(getCurrentProgram()) right after this
+        // (getCurrentProgram() reports 0 for Custom). Guard the
+        // first such call so it does not re-apply Default.
+        ignoreNextProgramZeroAfterRestore =
+            (savedPresetIndex.load(std::memory_order_relaxed) < 0);
+
         // Macro link state. States saved before the link state was
         // stored have no properties and load with the link OFF.
         const bool linkW = static_cast<bool>(tree.getProperty("linkWarm", false));
@@ -781,6 +917,13 @@ void SDBlastAudioProcessor::setStateInformation(const void* data, int sizeInByte
         abActiveSlot = 0;
 
         stateRestoreCount.fetch_add(1, std::memory_order_relaxed);
+
+        // Message thread only (setStateInformation is called by
+        // the JUCE wrapper on the message thread): tell the host
+        // to refresh its preset / parameter display. This alone
+        // does not publish the preset list; the Program API
+        // (1.1) does that.
+        updateHostDisplay();
     }
 }
 

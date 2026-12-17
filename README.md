@@ -7,7 +7,7 @@
 - **フォーマット**: VST3 (64-bit)
 - **対応 OS**: Windows 10 / Windows 11 (x64)
 - **フレームワーク**: JUCE 8 (C++20)
-- **バージョン**: 0.1.9
+- **バージョン**: 0.1.10
 - **ライセンス**: GNU General Public License v3.0 (GPLv3)
 
 ## 主な機能
@@ -68,7 +68,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `character` | Character | `Warm` / `Punch` / `Bright` / `Hard` | `Warm` | Macro 目標値、トーンシェルフ、コンプおよび歪み特性の切り替え |
 | `macro` | Macro | `0.0 〜 100.0 %` | `30.0 %` | 連動中の `WARM`・`HARD`・`COMP` およびプリドライブの制御 |
-| `in_drive` | Input Drive | `-24.0 〜 +24.0 dB` | `0.0 dB` | Wet 経路の入力ゲイン |
+| `input_drive` | Input Drive | `-24.0 〜 +24.0 dB` | `0.0 dB` | Wet 経路の入力ゲイン |
 | `warm_drive` | Warm | `0.0 〜 100.0 %` | `25.0 %` | ソフトサチュレーション量 |
 | `hard_drive` | Hard | `0.0 〜 100.0 %` | `0.0 %` | 非対称ハードクリッピング量 |
 | `lpf_cutoff` | LPF Cutoff | `20 Hz 〜 20 kHz` | `20 kHz` | ローパスフィルタの遮断周波数 |
@@ -108,7 +108,7 @@
 
 #### インストーラー版（推奨）
 
-1. GitHub の Releases ページから `SD-Blast-v0.1.9-win64-setup.exe` をダウンロードして実行します。
+1. GitHub の Releases ページから `SD-Blast-v0.1.10-win64-setup.exe` をダウンロードして実行します。
 2. インストーラーが `SD-Blast.vst3` を次のディレクトリに配置します。
    ```text
    C:\Program Files\Common Files\VST3\SD-Audio\SD-Blast.vst3
@@ -118,7 +118,7 @@
 
 #### ZIP 版（手動配置）
 
-1. GitHub の Releases ページから `SD-Blast-v0.1.9-win64-vst3.zip` をダウンロードします。
+1. GitHub の Releases ページから `SD-Blast-v0.1.10-win64-vst3.zip` をダウンロードします。
 2. zip を展開し、`SD-Blast.vst3` フォルダを次のディレクトリに配置します。
    ```text
    C:\Program Files\Common Files\VST3\SD-Blast.vst3
@@ -150,8 +150,8 @@ cmake --build build -j4
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-- `BlastEngineTest`: DSP コア単体テスト（JUCE 非依存、12 項目）
-- `ProcessorTest`: プロセッサおよびエディタ統合テスト（14 項目）
+- `BlastEngineTest`: DSP コア単体テスト（JUCE 非依存、16 項目）
+- `ProcessorTest`: プロセッサおよびエディタ統合テスト（17 項目）
 
 ## ディレクトリ構成
 

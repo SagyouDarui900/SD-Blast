@@ -7,7 +7,7 @@ A 64-bit VST3 effect plugin with saturation, hard clipping, a resonant low-pass 
 - **Format**: VST3 (64-bit)
 - **Supported OS**: Windows 10 / Windows 11 (x64)
 - **Framework**: JUCE 8 (C++20)
-- **Version**: 0.1.9
+- **Version**: 0.1.10
 - **License**: GNU General Public License v3.0 (GPLv3)
 
 ## Features
@@ -68,7 +68,7 @@ All parameters support DAW automation and project saving.
 | :--- | :--- | :--- | :--- | :--- |
 | `character` | Character | `Warm` / `Punch` / `Bright` / `Hard` | `Warm` | Switches the Macro targets, tone shelf, compressor, and distortion character |
 | `macro` | Macro | `0.0 – 100.0 %` | `30.0 %` | Controls the linked `WARM`, `HARD`, and `COMP` values and the pre-drive |
-| `in_drive` | Input Drive | `-24.0 – +24.0 dB` | `0.0 dB` | Input gain of the Wet path |
+| `input_drive` | Input Drive | `-24.0 – +24.0 dB` | `0.0 dB` | Input gain of the Wet path |
 | `warm_drive` | Warm | `0.0 – 100.0 %` | `25.0 %` | Soft saturation amount |
 | `hard_drive` | Hard | `0.0 – 100.0 %` | `0.0 %` | Asymmetric hard clipping amount |
 | `lpf_cutoff` | LPF Cutoff | `20 Hz – 20 kHz` | `20 kHz` | Cutoff frequency of the low-pass filter |
@@ -108,7 +108,7 @@ All parameters support DAW automation and project saving.
 
 #### Installer (recommended)
 
-1. Download `SD-Blast-v0.1.9-win64-setup.exe` from the Releases page on GitHub and run it.
+1. Download `SD-Blast-v0.1.10-win64-setup.exe` from the Releases page on GitHub and run it.
 2. The installer places `SD-Blast.vst3` in the following directory.
    ```text
    C:\Program Files\Common Files\VST3\SD-Audio\SD-Blast.vst3
@@ -118,7 +118,7 @@ All parameters support DAW automation and project saving.
 
 #### ZIP (manual placement)
 
-1. Download `SD-Blast-v0.1.9-win64-vst3.zip` from the Releases page on GitHub.
+1. Download `SD-Blast-v0.1.10-win64-vst3.zip` from the Releases page on GitHub.
 2. Extract the zip and place the `SD-Blast.vst3` folder in the following directory.
    ```text
    C:\Program Files\Common Files\VST3\SD-Blast.vst3
@@ -150,8 +150,8 @@ cmake --build build -j4
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-- `BlastEngineTest`: DSP core unit tests (no JUCE dependency, 12 items)
-- `ProcessorTest`: processor and editor integration tests (14 items)
+- `BlastEngineTest`: DSP core unit tests (no JUCE dependency, 16 items)
+- `ProcessorTest`: processor and editor integration tests (17 items)
 
 ## Directory Structure
 

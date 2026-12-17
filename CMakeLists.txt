@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SD-Blast VERSION 0.1.9 LANGUAGES C CXX)
+project(SD-Blast VERSION 0.1.10 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -92,6 +92,7 @@ target_sources(ProcessorTest PRIVATE
     Source/PluginEditor.cpp
     Source/PluginEditor.h
     Source/ui/SDCommonUI.h
+    Source/ui/RetroLookAndFeel.h
     Source/ui/BlastVisualizer.h
 )
 
