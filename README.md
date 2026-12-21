@@ -153,7 +153,9 @@ ctest --test-dir build -C Release --output-on-failure
 - `BlastEngineTest`: DSP コア単体テスト（JUCE 非依存、16 項目）
 - `ProcessorTest`: プロセッサおよびエディタ統合テスト（17 項目）
 
-## ディレクトリ構成
+## 仕様上の補足
+
+### ディレクトリ構成
 
 ```text
 SD-Blast/
@@ -180,8 +182,13 @@ SD-Blast/
     └── ProcessorTest.cpp
 ```
 
+## 注意事項
+
+- 本プラグインは生成 AI のサポートを受けて作成されました。個別の環境依存の不具合や機能追加要望には対応できない場合があります。不具合修正等のプルリクエストは受け付けています。
+- 本ソフトウェアの使用によって生じた損害や障害について、作成者は責任を負いません。
+
 ## ライセンス
 
-- **本体ソースコード**: [GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.html)（`LICENSE`）
+- **本体ソースコード**: [GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.html)（Copyright (c) 2026 🈂️行、`LICENSE` を参照）
 - **組み込みフォント** (`Audiowide`, `Share Tech Mono`): SIL Open Font License 1.1（`Resources/Fonts/Audiowide-OFL.txt`, `Resources/Fonts/ShareTechMono-OFL.txt`）
-- **JUCE 8**: [JUCE ライセンス条項](https://juce.com/juce-8-licence/)に準拠
+- **JUCE 8**: [JUCE ライセンス条項](https://juce.com/juce-8-licence/)に準拠します。
