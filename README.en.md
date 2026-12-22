@@ -7,31 +7,32 @@ A 64-bit VST3 effect plugin with saturation, hard clipping, a resonant low-pass 
 - **Format**: VST3 (64-bit)
 - **Supported OS**: Windows 10 / Windows 11 (x64)
 - **Framework**: JUCE 8 (C++20)
-- **Version**: 0.1.10
+- **Version**: 0.2.0
 - **License**: GNU General Public License v3.0 (GPLv3)
 
 ## Features
 
-- **Four characters with Macro linking**
-  - Selecting a character (`Warm` / `Punch` / `Bright` / `Hard`) and moving the `MACRO` knob moves the `WARM`, `HARD`, and `COMP` parameters toward the target values for that character.
+- **Seven characters with Macro linking**
+  - Selecting a character (`Warm` / `Punch` / `Bright` / `Hard` / `Bitcrush` / `Rectify` / `Wavefold`) and moving the `MACRO` knob moves the `WARM`, `HARD`, and `COMP` parameters toward the target values for that character.
   - Operating an individual knob releases the link for that item only; operating `MACRO` or `CHARACTER` again restores the link.
+  - `Bitcrush` is a quantization distortion whose bit depth falls with drive, `Rectify` is full-wave rectification, and `Wavefold` is triangle folding. The Macro targets for the three new characters are provisional and need a listening check.
 - **Two parallel distortion paths**
   - Asymmetric tanh saturation (`WARM`) and asymmetric hard clipping with drive-linked gain (`HARD`) are mixed in parallel.
   - While the summed drive amount is `100%` or less, the dry signal is blended additively; above `100%`, the ratio is normalized.
 - **Sub Protect and Low Mono**
-  - When `SUB` is on, the band below `SUB BYPASS` (`40–200 Hz`) is split with a Linkwitz-Riley 2nd-order crossover, and `HARD` clipping, the LPF, and the compressor are bypassed for that band (when `WARM` is above `0%`, `50%` saturation is applied to the low band).
+  - When `SUB` is on, the band below `SUB BYPASS` (`40–200 Hz`) is split with a Linkwitz-Riley 2nd-order crossover, and `HARD` clipping, the LPF, and the compressor are bypassed for that band. The `WARM` saturation amount for the low band is switched by `SubW` between `Off` and `50%` (effective only when `WARM` is above `0%`, default `50%`).
   - When `MONO` is on, the low band below `140 Hz` is made monaural.
 - **Auto-Gain and Safety Ceiling**
   - `AG` (Auto-Gain) corrects the RMS difference between the input and the limiter output (a `400 ms` window, `100 ms` smoothing, a slew limit of `12 dB/s`) within a range of `±12 dB`.
-  - `Ceil -0.2` limits the Wet path output peak to `-0.2 dBFS`.
-- **Oversampling and phase-aligned mixing**
-  - The Wet path uses `1x / 2x / 4x` oversampling (default `2x`).
-  - The Dry path passes through a delay line of an integer latency (`1x`: 0 samples, `2x`: 4 samples, `4x`: 6 samples) and is mixed at the base rate, so no phase shift occurs at intermediate Mix values or at Mix `0%`.
+  - `Ceil -0.2` limits the final output peak to `-0.2 dBFS`. It sits after the `Output` trim, so the output never exceeds `-0.2 dBFS` even with `Output +12 dB`.
+- **Oversampling and Dry delay alignment**
+  - The distortion and LPF stages use `1x / 2x / 4x / 8x` oversampling (default `2x`). The compressor and limiter run at the base rate.
+  - The Dry path passes through a delay line of the integer Wet latency (`1x`: 0 samples, `2x`: 4 samples, `4x`: 6 samples, `8x`: 6 samples) and is mixed at the base rate, so the input and output match sample-for-sample at Mix `0%`. The distortion and LPF filters are minimum-phase IIR, so their phase response is not flat with frequency. Time alignment (latency) and phase response are different properties.
 - **Visualizer and fixed Light / Orange palette**
   - It shows the input/output transfer curve (`SHAPER`), the frequency response curve (`TONE / LPF`), and the `IN` / `OUT` / `GR` meters.
   - Draw paths are regenerated only when a parameter changes, and no redraw occurs while silent with no parameter change. The palette is the fixed Light / Orange palette, with no theme switching. The embedded fonts are `Audiowide` and `Share Tech Mono`.
 - **A/B slot comparison**
-  - The `A` / `B` buttons above the visualizer switch between two setting snapshots for comparison. The snapshots are made from the parameter state at the time the editor is opened, and switching sends no automation notification to the host.
+  - The `A` / `B` buttons above the visualizer switch between two setting snapshots for comparison. The snapshots are made from the parameter state at the time the editor is opened, and switching sends no automation notification to the host. The A/B slots and the selected slot are included in the saved project data and kept after reload.
 
 ## Glossary
 
@@ -66,21 +67,22 @@ All parameters support DAW automation and project saving.
 
 | Parameter ID | Display name | Range / choices | Default | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `character` | Character | `Warm` / `Punch` / `Bright` / `Hard` | `Warm` | Switches the Macro targets, tone shelf, compressor, and distortion character |
+| `character` | Character | `Warm` / `Punch` / `Bright` / `Hard` / `Bitcrush` / `Rectify` / `Wavefold` | `Warm` | Switches the Macro targets, tone shelf, compressor, and distortion character |
 | `macro` | Macro | `0.0 – 100.0 %` | `30.0 %` | Controls the linked `WARM`, `HARD`, and `COMP` values and the pre-drive |
 | `input_drive` | Input Drive | `-24.0 – +24.0 dB` | `0.0 dB` | Input gain of the Wet path |
 | `warm_drive` | Warm | `0.0 – 100.0 %` | `25.0 %` | Soft saturation amount |
-| `hard_drive` | Hard | `0.0 – 100.0 %` | `0.0 %` | Asymmetric hard clipping amount |
+| `hard_drive` | Hard | `0.0 – 100.0 %` | `0.0 %` | Asymmetric hard clipping amount (for `Bitcrush` / `Rectify` / `Wavefold`, the amount of each distortion) |
 | `lpf_cutoff` | LPF Cutoff | `20 Hz – 20 kHz` | `20 kHz` | Cutoff frequency of the low-pass filter |
 | `lpf_res` | LPF Res | `0.0 – 100.0 %` | `0.0 %` | Resonance (Q value) of the low-pass filter |
 | `comp_amount` | Comp | `0.0 – 100.0 %` | `25.0 %` | Compressor amount that controls ratio, threshold, and attack together |
 | `thick` | Thick | `Off` / `On` | `Off` | Multiplies the compressor ratio by 1.5, lowers the threshold by 6 dB, sets the release to 250 ms, and adds saturation |
 | `sub_protect` | Sub Protect | `Off` / `On` | `On` | Bypasses distortion, the LPF, and the compressor for the band below `Sub Bypass` |
 | `sub_bypass` | Sub Bypass | `40 – 200 Hz` | `90 Hz` | Split frequency of `Sub Protect` |
+| `sub_warm` | Sub Warm | `Off` / `50%` | `50%` | `WARM` saturation amount for the protected low band (`0%` passes the low band clean). Presets do not change it |
 | `low_mono` | Low Mono | `Off` / `On` | `Off` | Monaural output below 140 Hz |
-| `oversampling` | Oversampling | `1x` / `2x` / `4x` | `2x` | Oversampling factor of the Wet path |
+| `oversampling` | Oversampling | `1x` / `2x` / `4x` / `8x` | `2x` | Oversampling factor of the distortion and LPF stages |
 | `auto_gain` | Auto-Gain | `Off` / `On` | `On` | Automatic gain correction from the input/output RMS difference (`±12 dB`) |
-| `safety_ceiling` | Safety Ceiling | `Off` / `-0.2 dB` | `-0.2 dB` | Peak limit setting for the Wet output |
+| `safety_ceiling` | Safety Ceiling | `Off` / `-0.2 dB` | `-0.2 dB` | Peak limit setting for the final output (after the `Output` trim) |
 | `mix` | Mix | `0.0 – 100.0 %` | `100.0 %` | Mix ratio of the Dry and Wet signals |
 | `output` | Output | `-24.0 – +12.0 dB` | `0.0 dB` | Final output trim |
 | `bypass` | Bypass | `Off` / `On` | `Off` | Bypass that keeps the latency compensation |
@@ -108,7 +110,7 @@ All parameters support DAW automation and project saving.
 
 #### Installer (recommended)
 
-1. Download `SD-Blast-v0.1.10-win64-setup.exe` from the Releases page on GitHub and run it.
+1. Download `SD-Blast-v0.2.0-win64-setup.exe` from the Releases page on GitHub and run it.
 2. The installer places `SD-Blast.vst3` in the following directory.
    ```text
    C:\Program Files\Common Files\VST3\SD-Audio\SD-Blast.vst3
@@ -118,7 +120,7 @@ All parameters support DAW automation and project saving.
 
 #### ZIP (manual placement)
 
-1. Download `SD-Blast-v0.1.10-win64-vst3.zip` from the Releases page on GitHub.
+1. Download `SD-Blast-v0.2.0-win64-vst3.zip` from the Releases page on GitHub.
 2. Extract the zip and place the `SD-Blast.vst3` folder in the following directory.
    ```text
    C:\Program Files\Common Files\VST3\SD-Blast.vst3
@@ -150,8 +152,8 @@ cmake --build build -j4
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-- `BlastEngineTest`: DSP core unit tests (no JUCE dependency, 16 items)
-- `ProcessorTest`: processor and editor integration tests (17 items)
+- `BlastEngineTest`: DSP core unit tests (no JUCE dependency, 20 items)
+- `ProcessorTest`: processor and editor integration tests (21 items)
 
 ## Notes on Specifications
 
@@ -161,7 +163,7 @@ ctest --test-dir build -C Release --output-on-failure
 SD-Blast/
 ├── .github/
 │   └── workflows/
-│       └── build.yml        # Windows build, tests, and Release attachment
+│       └── build.yml        # Windows / Linux build and tests, ASan/UBSan, pluginval, Release attachment
 ├── CMakeLists.txt
 ├── installer/
 │   └── SD-Blast.iss         # Windows installer (Inno Setup)
@@ -184,6 +186,8 @@ SD-Blast/
 
 ## Notes
 
+- In v0.2.0, Safety Ceiling moved after the `Output` trim. In existing projects with `Output` above 0 and Ceiling enabled, the output peaks become smaller.
+- In v0.2.0, oversampling now applies only to the distortion and LPF stages. Peak levels change by about -4.9% at 2x and about -7.6% at 4x.
 - This plugin was created with the support of generative AI. Support for environment-specific issues and feature requests may not be available. Pull requests for bug fixes are welcome.
 - The author is not responsible for any damage or problems arising from the use of this software.
 
@@ -191,4 +195,4 @@ SD-Blast/
 
 - **Source code**: [GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.html) (Copyright (c) 2026 🈂️行, see `LICENSE`)
 - **Embedded fonts** (`Audiowide`, `Share Tech Mono`): SIL Open Font License 1.1 (`Resources/Fonts/Audiowide-OFL.txt`, `Resources/Fonts/ShareTechMono-OFL.txt`)
-- **JUCE 8**: under the [JUCE license terms](https://juce.com/juce-8-licence/)
+- **JUCE 8**: under the [JUCE license terms](https://juce.com/juce-8-licence/). JUCE 8 is provided under AGPLv3 or a commercial license, and the AGPLv3 conditions apply to binaries of this plugin (VST3) linked with JUCE 8. When redistributing a binary, the AGPLv3 conditions (including providing the corresponding source code) must be met. This note is an organization of the license wording, not legal advice.

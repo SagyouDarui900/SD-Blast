@@ -7,14 +7,17 @@
 // Signal flow (per sample, at the rate the engine is prepared at):
 //   input gain -> low mono (optional, 140 Hz) -> sub-protect split
 //   (Linkwitz-Riley 2nd-order low-pass; the low band bypasses the
-//   Hard clip / LPF / compressor but gets 50% Warm) -> Warm (tanh
-//   soft saturation with an odd-symmetric x*|x| drive term) and
-//   Hard (asymmetric hard clip) blended in parallel -> resonant
-//   low-pass -> linked compressor -> recombine -> DC blocker
-//   (1st-order, 5 Hz, Wet path only) -> safety limiter (-0.2 dBFS,
-//   100 ms release, plus a hard clamp that guarantees the ceiling)
-//   -> Auto-Gain (RMS, 400 ms window, 100 ms smoothing, +/-12 dB,
-//   slew-limited to 12 dB/s) -> Dry/Wet mix -> output trim.
+//   Hard clip / LPF / compressor but gets Sub Warm saturation when
+//   enabled) -> Warm (tanh soft saturation with an odd-symmetric
+//   x*|x| drive term) and Hard (asymmetric hard clip, or Bitcrush /
+//   Rectify / Wavefold for Characters 4/5/6) blended in parallel ->
+//   resonant low-pass -> linked compressor -> recombine -> DC
+//   blocker (1st-order, 5 Hz, Wet path only) -> safety limiter
+//   (-0.2 dBFS, 100 ms release, plus a hard clamp that guarantees
+//   the ceiling) -> Auto-Gain (RMS, 400 ms window, 100 ms smoothing,
+//   +/-12 dB, slew-limited to 12 dB/s) -> Dry/Wet mix -> output
+//   trim -> Safety Ceiling (final clamp: the output never exceeds
+//   the ceiling, whatever the Output trim is).
 //
 // The DC blocker sits after recombination and before the limiter,
 // on the Wet path only. The asymmetric Hard clip (negative limit
@@ -31,14 +34,24 @@
 // so Mix 0% returns the input unchanged (when output trim is 0 dB).
 //
 // Oversampling note: the host wrapper (PluginProcessor) upsamples
-// the whole engine with juce::dsp::Oversampling. The spec table
-// lists oversampling for the Warm/Hard/LPF stages only; in v0.1.0
-// the compressor and limiter also run at the oversampled rate.
-// All time-based parameters (attack, release, RMS windows) are
-// converted from the actual sample rate, so their behaviour in
-// milliseconds is unchanged. This keeps the engine testable without
-// JUCE; splitting the oversampling to the crush stages only is a
-// possible later change.
+// the crush stages only (input gain, low mono, sub-protect split,
+// Warm / Hard, character shelf, low-band Warm, resonant LPF) with
+// juce::dsp::Oversampling. The compressor, limiter, Auto-Gain and
+// Mix / Output run at the base rate (audit fix 2026-12-22: before,
+// the whole engine ran at the oversampled rate, which wasted CPU
+// on the dynamics stages). All time-based parameters (attack,
+// release, RMS windows) are converted from the rate of the stage
+// they belong to, so their behaviour in milliseconds is unchanged.
+// The crush stage and the dynamics stage are separate entry points
+// (processCrush / processDynamics); process() runs both at the
+// base rate (1x) with output near-identical to the pre-split
+// single pass (see testOneXOutputIdentity: the input-RMS estimate
+// now sees the remainder of the current block, so the Auto-Gain
+// target differs by about 6e-6). At 2x/4x/8x the dynamics stages
+// run at the base rate, so the output differs slightly from the
+// pre-split build (see testOsSplitOutputClose); the difference is
+// a rate change, not a parameter change, and needs a listening
+// check on the real machine.
 #pragma once
 
 #include <algorithm>
@@ -51,7 +64,10 @@ namespace sdblast
 {
 
 // Macro 100% targets per character (spec section 5.1):
-// { Warm, Hard, Comp } in percent.
+// { Warm, Hard, Comp } in percent. Characters 4/5/6 (Bitcrush /
+// Rectify / Wavefold, audit fix 2026-12-22) are aggressive crush
+// flavours: their targets are initial values and need a listening
+// check on the real machine.
 struct MacroTargets
 {
     float warm = 0.0f;
@@ -67,7 +83,43 @@ inline MacroTargets macroTargets(int character) noexcept
         case 1: return { 50.0f, 40.0f, 60.0f }; // Punch
         case 2: return { 30.0f, 50.0f, 40.0f }; // Bright
         case 3: return { 50.0f, 80.0f, 60.0f }; // Hard
+        case 4: return { 30.0f, 80.0f, 50.0f }; // Bitcrush
+        case 5: return { 20.0f, 90.0f, 40.0f }; // Rectify
+        case 6: return { 40.0f, 70.0f, 50.0f }; // Wavefold
         default: return { 100.0f, 0.0f, 35.0f };
+    }
+}
+
+// Hard-path shaper per character (audit fix 2026-12-22): 0 is the
+// classic asymmetric hard clip, 1 Bitcrush, 2 Rectify, 3 Wavefold.
+// Out-of-range characters fall back to the classic clip.
+inline int hardShaperForCharacter(int character) noexcept
+{
+    switch (character)
+    {
+        case 4: return 1; // Bitcrush
+        case 5: return 2; // Rectify
+        case 6: return 3; // Wavefold
+        default: return 0;
+    }
+}
+
+// Character tone shelf (frequency, gain dB). The new shaper
+// characters share the Hard shelf (Bitcrush / Rectify) or the
+// Bright shelf (Wavefold); the values are initial and need a
+// listening check. Shared by the engine and the visualizer so the
+// drawn curve cannot drift from the audio path.
+inline void charShelf(int character, float& freqHz, float& gainDb) noexcept
+{
+    switch (character)
+    {
+        case 1: freqHz = 2200.0f; gainDb = 1.5f; break; // Punch
+        case 2: freqHz = 3500.0f; gainDb = 3.0f; break; // Bright
+        case 3: freqHz = 2500.0f; gainDb = 2.0f; break; // Hard
+        case 4: freqHz = 2500.0f; gainDb = 2.0f; break; // Bitcrush
+        case 5: freqHz = 2500.0f; gainDb = 2.0f; break; // Rectify
+        case 6: freqHz = 3500.0f; gainDb = 3.0f; break; // Wavefold
+        default: freqHz = 3000.0f; gainDb = 0.0f; break; // Warm: no shelf
     }
 }
 
@@ -113,12 +165,16 @@ inline CompParams compParams(float compAmount, bool thick, int character = 0) no
 
 struct BlastSettings
 {
-    int   character = 0;        // 0 Warm, 1 Punch, 2 Bright, 3 Hard
+    int   character = 0;        // 0 Warm, 1 Punch, 2 Bright, 3 Hard,
+                                // 4 Bitcrush, 5 Rectify, 6 Wavefold
     float macro = 30.0f;        // 0 .. 100 % (used by the wrapper to derive
                                 // the effective Warm/Hard/Comp values)
     float inputDriveDb = 0.0f;  // -24 .. +24 dB
     bool  subProtect = true;
     float subBypassHz = 90.0f;  // 40 .. 200 Hz
+    // Low-band Warm amount (audit fix 2026-12-22): 0 = the protected
+    // low band passes clean, 0.5 = the previous always-on 50% blend.
+    float subWarmAmount = 0.5f; // 0 .. 1
     bool  lowMono = false;      // 140 Hz fixed
     float warmDrive = 25.0f;    // 0 .. 100 % (effective value)
     float hardDrive = 0.0f;     // 0 .. 100 % (effective value)
@@ -126,7 +182,7 @@ struct BlastSettings
     float lpfRes = 0.0f;        // 0 .. 100 %
     float compAmount = 25.0f;   // 0 .. 100 % (effective value)
     bool  thick = false;
-    int   oversampling = 2;     // 1, 2 or 4 (handled by the wrapper)
+    int   oversampling = 2;     // 1, 2, 4 or 8 (handled by the wrapper)
     bool  autoGain = true;
     int   safetyCeiling = 1;    // 0 = Off, 1 = -0.2 dB
     float mix = 100.0f;         // 0 .. 100 %
@@ -147,13 +203,18 @@ public:
         maxSampleRate_ = std::max(8000.0, maxSampleRate);
         maxBlockSize_ = std::max(1, maxBlockSize);
         sampleRate_ = maxSampleRate_;
+        baseRate_ = maxSampleRate_;
         dryL_.assign(static_cast<size_t>(maxBlockSize_), 0.0f);
         dryR_.assign(static_cast<size_t>(maxBlockSize_), 0.0f);
+        lowL_.assign(static_cast<size_t>(maxBlockSize_), 0.0f);
+        lowR_.assign(static_cast<size_t>(maxBlockSize_), 0.0f);
         reset();
         updateSampleRateCoefficients();
         recomputeTargets();
     }
 
+    // Crush-stage rate (base rate x oversampling factor). The
+    // wrapper calls this on oversampling factor switches.
     void setSampleRate(double sampleRate) noexcept
     {
         const double clamped = std::max(8000.0, sampleRate);
@@ -164,19 +225,33 @@ public:
         }
     }
 
+    // Base (host) rate: the dynamics stage (compressor, limiter,
+    // Auto-Gain, DC blocker) runs at this rate. Set once in
+    // prepareToPlay; it never changes during a session.
+    void setBaseRate(double sampleRate) noexcept
+    {
+        const double clamped = std::max(8000.0, sampleRate);
+        if (clamped != baseRate_)
+        {
+            baseRate_ = clamped;
+            updateSampleRateCoefficients();
+        }
+    }
+
     void setSettings(const BlastSettings& s) noexcept
     {
         BlastSettings next = s;
-        next.character = std::clamp(s.character, 0, 3);
+        next.character = std::clamp(s.character, 0, 6);
         next.macro = std::clamp(s.macro, 0.0f, 100.0f);
         next.inputDriveDb = std::clamp(s.inputDriveDb, -24.0f, 24.0f);
         next.subBypassHz = std::clamp(s.subBypassHz, 40.0f, 200.0f);
+        next.subWarmAmount = std::clamp(s.subWarmAmount, 0.0f, 1.0f);
         next.warmDrive = std::clamp(s.warmDrive, 0.0f, 100.0f);
         next.hardDrive = std::clamp(s.hardDrive, 0.0f, 100.0f);
         next.lpfCutoffHz = std::clamp(s.lpfCutoffHz, 20.0f, 20000.0f);
         next.lpfRes = std::clamp(s.lpfRes, 0.0f, 100.0f);
         next.compAmount = std::clamp(s.compAmount, 0.0f, 100.0f);
-        next.oversampling = std::clamp(s.oversampling, 1, 4);
+        next.oversampling = std::clamp(s.oversampling, 1, 8);
         next.safetyCeiling = std::clamp(s.safetyCeiling, 0, 1);
         next.mix = std::clamp(s.mix, 0.0f, 100.0f);
         next.outputDb = std::clamp(s.outputDb, -24.0f, 12.0f);
@@ -207,6 +282,7 @@ public:
             || next.character != settings_.character
             || next.compAmount != settings_.compAmount;
         settings_ = next;
+        hardShaper_ = hardShaperForCharacter(settings_.character);
         if (coeffDirty)
             updateParameterCoefficients();
         if (targetsDirty)
@@ -239,7 +315,8 @@ public:
         // un-bypass / factor switches start from the current settings
         // instead of ramping from stale values. Changes after that
         // are smoothed per sample (10 ms time constant).
-        smoothersPrimed_ = false;
+        crushPrimed_ = false;
+        dynPrimed_ = false;
     }
 
     // Reset all filter / envelope state but keep the Auto-Gain
@@ -261,78 +338,72 @@ public:
         agGainLin_ = std::exp2(savedDb * kLog2_10Over20);
     }
 
-    // In-place stereo processing. left/right must hold numSamples each.
-    // No allocation, no locks.
-    void process(float* left, float* right, int numSamples) noexcept
+    // Advance one smoother; returns true when it has converged
+    // (snapped exactly onto the target). The snap threshold is
+    // relative so large targets (Comp Amount 0..100, gains up
+    // to ~16) converge in the same number of samples as small
+    // ones. alpha is the stage's 10 ms one-pole step.
+    static bool advanceSmoother(float& value, float target, float alpha) noexcept
     {
-        if (left == nullptr || right == nullptr || numSamples <= 0)
+        const float eps = 1e-6f * std::max(1.0f, std::abs(target));
+        if (std::abs(target - value) <= eps)
+        {
+            value = target;
+            return true;
+        }
+        value += (target - value) * alpha;
+        if (std::abs(target - value) <= eps)
+        {
+            value = target;
+            return true;
+        }
+        return false;
+    }
+
+    // Hard-path shaper for the current character (see
+    // hardShaperForCharacter): the classic asymmetric clip, or
+    // Bitcrush / Rectify / Wavefold for Characters 4/5/6. Uses the
+    // smoothed Hard drive and character gain.
+    float shapeHard(float x) noexcept
+    {
+        return hardShapeMode(x, smHardW_, hardShaper_, smHardCharGain_);
+    }
+
+    // Crush stage (oversampled rate): input gain -> low mono ->
+    // sub-protect split -> Warm / Hard in parallel -> character
+    // shelf -> low-band Warm -> resonant LPF. Writes the high band
+    // into left/right and the low band into lowL/lowR. The input
+    // RMS (Auto-Gain) is updated here from the raw input, and the
+    // Dry copy for the Mix is made here when the engine applies
+    // Mix / Output itself (1x path; the wrapper applies Mix /
+    // Output itself at 2x/4x/8x). No allocation, no locks.
+    void processCrush(float* left, float* right, int numSamples, float* lowL, float* lowR) noexcept
+    {
+        if (left == nullptr || right == nullptr || lowL == nullptr || lowR == nullptr || numSamples <= 0)
             return;
         if (static_cast<size_t>(numSamples) > dryL_.size())
             return; // caller prepared for a smaller block; never overrun
 
-        // Parameter targets are cached by recomputeTargets() (called
-        // from setSettings() only when a relevant setting changed).
-        // The smoothed values (sm*_) move toward them per sample
-        // with a 10 ms one-pole time constant, so automation / fast
-        // knob moves do not produce block-boundary steps (zipper
-        // noise). Biquad coefficients are interpolated the same way
-        // (see Biquad). Once every smoother (and coefficient) has
-        // converged to its target, the per-sample advance / lerp
-        // work is skipped entirely until the next setting change.
-        if (!smoothersPrimed_)
+        if (!crushPrimed_)
         {
             smInGain_ = tInGain_;
-            smOutGain_ = tOutGain_;
-            smMix_ = tMix_;
             smWarmW_ = tWarmW_;
             smHardW_ = tHardW_;
             smPreDrive_ = tPreDrive_;
-            smCeilingLin_ = tCeilingLin_;
-            smThick_ = tThick_;
-            smAutoGainMix_ = tAutoGainMix_;
             smWarmAsymFactor_ = tWarmAsymFactor_;
             smHardCharGain_ = tHardCharGain_;
-            smCompAmount_ = settings_.compAmount;
-            smThreshLin_ = tThreshLin_;
-            smCompInvDiff_ = tCompInvDiff_;
-            compAttackCoeff_ = compAttackCoeffTarget_;
-            compReleaseCoeff_ = compReleaseCoeffTarget_;
             for (auto& b : subLp_) b.snapCoeffs();
             for (auto& b : subHp_) b.snapCoeffs();
             for (auto& b : lpf_) b.snapCoeffs();
             for (auto& b : charFilter_) b.snapCoeffs();
             coeffsMoving_ = false;
-            smoothersMoving_ = false;
+            crushSmoothersMoving_ = false;
             recomputeDerived();
-            smoothersPrimed_ = true;
+            crushPrimed_ = true;
         }
-
-        // Advance one smoother; returns true when it has converged
-        // (snapped exactly onto the target). The snap threshold is
-        // relative so large targets (Comp Amount 0..100, gains up
-        // to ~16) converge in the same number of samples as small
-        // ones.
-        auto advance = [this](float& value, float target) noexcept -> bool
-        {
-            const float eps = 1e-6f * std::max(1.0f, std::abs(target));
-            if (std::abs(target - value) <= eps)
-            {
-                value = target;
-                return true;
-            }
-            value += (target - value) * smoothAlpha_;
-            if (std::abs(target - value) <= eps)
-            {
-                value = target;
-                return true;
-            }
-            return false;
-        };
 
         const bool needDryCopy = settings_.applyMixAndOutput
             && (tMix_ < 1.0f || smMix_ < 0.999999f);
-
-        float minCompGainThisBlock = 1.0f;
 
         for (int n = 0; n < numSamples; ++n)
         {
@@ -349,39 +420,29 @@ public:
                 dryR_[static_cast<size_t>(n)] = inR;
             }
 
-            // Advance the parameter smoothers and interpolate the
-            // biquad coefficients toward their targets. Both loops
-            // stop as soon as everything has converged (steady
-            // state costs two branch checks per sample).
-            if (smoothersMoving_)
+            // Advance the crush parameter smoothers and interpolate
+            // the biquad coefficients toward their targets. Both
+            // loops stop as soon as everything has converged
+            // (steady state costs two branch checks per sample).
+            if (crushSmoothersMoving_)
             {
                 bool allConverged = true;
-                allConverged &= advance(smInGain_, tInGain_);
-                allConverged &= advance(smOutGain_, tOutGain_);
-                allConverged &= advance(smMix_, tMix_);
-                allConverged &= advance(smWarmW_, tWarmW_);
-                allConverged &= advance(smHardW_, tHardW_);
-                allConverged &= advance(smPreDrive_, tPreDrive_);
-                allConverged &= advance(smCeilingLin_, tCeilingLin_);
-                allConverged &= advance(smThick_, tThick_);
-                allConverged &= advance(smAutoGainMix_, tAutoGainMix_);
-                allConverged &= advance(smWarmAsymFactor_, tWarmAsymFactor_);
-                allConverged &= advance(smHardCharGain_, tHardCharGain_);
-                allConverged &= advance(smCompAmount_, settings_.compAmount);
-                allConverged &= advance(smThreshLin_, tThreshLin_);
-                allConverged &= advance(smCompInvDiff_, tCompInvDiff_);
-                allConverged &= advance(compAttackCoeff_, compAttackCoeffTarget_);
-                allConverged &= advance(compReleaseCoeff_, compReleaseCoeffTarget_);
-                smoothersMoving_ = !allConverged;
+                allConverged &= advanceSmoother(smInGain_, tInGain_, smoothAlphaCrush_);
+                allConverged &= advanceSmoother(smWarmW_, tWarmW_, smoothAlphaCrush_);
+                allConverged &= advanceSmoother(smHardW_, tHardW_, smoothAlphaCrush_);
+                allConverged &= advanceSmoother(smPreDrive_, tPreDrive_, smoothAlphaCrush_);
+                allConverged &= advanceSmoother(smWarmAsymFactor_, tWarmAsymFactor_, smoothAlphaCrush_);
+                allConverged &= advanceSmoother(smHardCharGain_, tHardCharGain_, smoothAlphaCrush_);
+                crushSmoothersMoving_ = !allConverged;
                 recomputeDerived();
             }
             if (coeffsMoving_)
             {
                 bool stillMoving = false;
-                for (auto& b : subLp_) { b.lerpCoeffs(smoothAlpha_); stillMoving |= !b.converged; }
-                for (auto& b : subHp_) { b.lerpCoeffs(smoothAlpha_); stillMoving |= !b.converged; }
-                for (auto& b : lpf_) { b.lerpCoeffs(smoothAlpha_); stillMoving |= !b.converged; }
-                for (auto& b : charFilter_) { b.lerpCoeffs(smoothAlpha_); stillMoving |= !b.converged; }
+                for (auto& b : subLp_) { b.lerpCoeffs(smoothAlphaCrush_); stillMoving |= !b.converged; }
+                for (auto& b : subHp_) { b.lerpCoeffs(smoothAlphaCrush_); stillMoving |= !b.converged; }
+                for (auto& b : lpf_) { b.lerpCoeffs(smoothAlphaCrush_); stillMoving |= !b.converged; }
+                for (auto& b : charFilter_) { b.lerpCoeffs(smoothAlphaCrush_); stillMoving |= !b.converged; }
                 coeffsMoving_ = stillMoving;
             }
 
@@ -391,17 +452,15 @@ public:
             const float preDrive = smPreDrive_;
             // fastWarm: u = x + a*x*|x| is odd and fastTanh is odd,
             // so the composition is odd: symmetric input yields no
-            // DC and no even harmonics. fastHard is the DC source
-            // (asymmetric clip limits); the Wet-path DC blocker
-            // after recombination removes the resulting offset.
+            // DC and no even harmonics. The Hard shaper is the DC
+            // source for the classic asymmetric clip (and for
+            // Rectify, which is all-positive); the Wet-path DC
+            // blocker after recombination removes the resulting
+            // offset.
             auto fastWarm = [this](float x) noexcept -> float
             {
                 const float u = x + warmAsym_ * x * std::abs(x);
                 return fastTanh(warmK_ * u) * warmInvT_;
-            };
-            auto fastHard = [this](float x) noexcept -> float
-            {
-                return std::clamp(x * hardGain_, -hardNeg_, hardPos_);
             };
 
             float xL = inL * smInGain_;
@@ -409,10 +468,10 @@ public:
 
             // Auto-Gain input RMS: the raw (pre-gain) input.
             // Skipped once Auto-Gain is fully faded out (see the
-            // output-RMS update below): re-enabling then starts
-            // from the frozen estimates, but the correction is
-            // slew-limited to 12 dB/s, so the stale start is
-            // inaudible.
+            // output-RMS update in processDynamics): re-enabling
+            // then starts from the frozen estimates, but the
+            // correction is slew-limited to 12 dB/s, so the stale
+            // start is inaudible.
             if (settings_.autoGain || smAutoGainMix_ > 1e-6f)
                 updateRms(inSq_, 0.5f * (inL * inL + inR * inR));
 
@@ -422,9 +481,11 @@ public:
             // a large low-frequency residual in each channel).
             if (settings_.lowMono)
             {
-                const float lowL = monoLp_[0].process(monoLp_[1].process(xL));
-                const float lowR = monoLp_[2].process(monoLp_[3].process(xR));
-                const float monoLow = 0.5f * (lowL + lowR);
+                // (Local names avoid shadowing the lowL/lowR output
+                // parameters of this function.)
+                const float monoLowL = monoLp_[0].process(monoLp_[1].process(xL));
+                const float monoLowR = monoLp_[2].process(monoLp_[3].process(xR));
+                const float monoLow = 0.5f * (monoLowL + monoLowR);
                 xL = monoLow + monoHp_[0].process(monoHp_[1].process(xL));
                 xR = monoLow + monoHp_[2].process(monoHp_[3].process(xR));
             }
@@ -432,17 +493,17 @@ public:
             // Sub-protect split: low band bypasses crush / LPF / comp.
             // High band is the matching Linkwitz-Riley high-pass, so
             // low + high is flat in magnitude (all-pass sum).
-            float lowL = 0.0f, lowR = 0.0f, highL = xL, highR = xR;
+            float lowLv = 0.0f, lowRv = 0.0f, highL = xL, highR = xR;
             if (settings_.subProtect)
             {
-                lowL = subLp_[0].process(subLp_[1].process(xL));
-                lowR = subLp_[2].process(subLp_[3].process(xR));
+                lowLv = subLp_[0].process(subLp_[1].process(xL));
+                lowRv = subLp_[2].process(subLp_[3].process(xR));
                 highL = subHp_[0].process(subHp_[1].process(xL));
                 highR = subHp_[2].process(subHp_[3].process(xR));
             }
 
             // Warm / Hard in parallel on the high band, driven harder
-            // by the Macro-linked pre-drive (see above).
+            // by the Macro-linked pre-drive (see recomputeTargets).
             // For warmW + hardW <= 1.0, blend smoothly with the dry high band
             // so 0% -> 1% has no sudden jump and adding Hard doesn't dilute Warm.
             float crushedL = highL;
@@ -456,8 +517,8 @@ public:
                 const float drvR = highR * preDrive;
                 const float wL = (warmW > 0.0f) ? fastWarm(drvL) : highL;
                 const float wR = (warmW > 0.0f) ? fastWarm(drvR) : highR;
-                const float hL = (hardW > 0.0f) ? fastHard(drvL) : highL;
-                const float hR = (hardW > 0.0f) ? fastHard(drvR) : highR;
+                const float hL = (hardW > 0.0f) ? shapeHard(drvL) : highL;
+                const float hR = (hardW > 0.0f) ? shapeHard(drvR) : highR;
                 if (driveSum <= 1.0f)
                 {
                     const float cleanW = 1.0f - driveSum;
@@ -471,12 +532,17 @@ public:
                 }
             }
 
-            // Character tone shaping (Punch / Bright / Hard) on the wet high band.
-            // The filter stays in the path while its coefficients
-            // are still interpolating back to identity (cutoff
-            // returned to bypass): `converged` is the live-vs-
-            // target check, so the 5x std::abs coeffsNearIdentity()
-            // call is not needed here.
+            // Character tone shaping (Punch / Bright / Hard, and the
+            // shaper characters) on the wet high band. The filter
+            // stays in the path while its coefficients are still
+            // interpolating back to identity (cutoff returned to
+            // bypass): `converged` is the live-vs-target check, so
+            // the 5x std::abs coeffsNearIdentity() call is not
+            // needed here. smCompAmount_ is a dynamics smoother:
+            // the crush stage reads the value left by the previous
+            // dynamics pass, so the gate can lag one block behind
+            // a Comp change (inaudible: the coefficients decide
+            // the sound, this only skips an identity filter).
             if ((driveSum > 0.0f || smCompAmount_ > 0.0f)
                 && (!charTargetBypass_ || !charFilter_[0].converged))
             {
@@ -484,16 +550,18 @@ public:
                 crushedR = charFilter_[1].process(crushedR);
             }
 
-            // Low band also gets some crush (spec 5.7): 50% Warm on
-            // the protected low band, so a gabber kick's fundamental
-            // (50-150 Hz) gets harmonics instead of passing clean.
-            // Hard clip is not applied to the low band, keeping the
-            // bottom end from turning to mush. With Warm at 0% the
-            // low band is untouched, as before.
-            if (settings_.subProtect && warmW > 0.0f)
+            // Low band also gets some crush (spec 5.7): Sub Warm
+            // saturation on the protected low band, so a gabber
+            // kick's fundamental (50-150 Hz) gets harmonics instead
+            // of passing clean. Hard clip is not applied to the low
+            // band, keeping the bottom end from turning to mush.
+            // With Warm at 0% or Sub Warm Off the low band is
+            // untouched, as before.
+            if (settings_.subProtect && warmW > 0.0f && settings_.subWarmAmount > 0.0f)
             {
-                lowL = 0.5f * lowL + 0.5f * fastWarm(lowL * preDrive);
-                lowR = 0.5f * lowR + 0.5f * fastWarm(lowR * preDrive);
+                const float a = settings_.subWarmAmount;
+                lowLv = (1.0f - a) * lowLv + a * fastWarm(lowLv * preDrive);
+                lowRv = (1.0f - a) * lowRv + a * fastWarm(lowRv * preDrive);
             }
 
             // Resonant low-pass on the crushed high band. While the
@@ -505,6 +573,74 @@ public:
             {
                 crushedL = lpf_[0].process(crushedL);
                 crushedR = lpf_[1].process(crushedR);
+            }
+
+            left[n] = crushedL;
+            right[n] = crushedR;
+            lowL[n] = lowLv;
+            lowR[n] = lowRv;
+        }
+    }
+
+    // Dynamics stage (base rate): linked compressor (high band) ->
+    // Thick -> recombine -> DC blocker -> limiter -> Auto-Gain ->
+    // Mix / Output. left/right hold the high band on entry and the
+    // final output on exit; lowL/lowR hold the low band. No
+    // allocation, no locks.
+    void processDynamics(float* left, float* right, const float* lowL, const float* lowR, int numSamples) noexcept
+    {
+        if (left == nullptr || right == nullptr || lowL == nullptr || lowR == nullptr || numSamples <= 0)
+            return;
+        if (static_cast<size_t>(numSamples) > dryL_.size())
+            return; // caller prepared for a smaller block; never overrun
+
+        if (!dynPrimed_)
+        {
+            smOutGain_ = tOutGain_;
+            smMix_ = tMix_;
+            smCeilingLin_ = tCeilingLin_;
+            smThick_ = tThick_;
+            smAutoGainMix_ = tAutoGainMix_;
+            smCompAmount_ = settings_.compAmount;
+            smThreshLin_ = tThreshLin_;
+            smCompInvDiff_ = tCompInvDiff_;
+            compAttackCoeff_ = compAttackCoeffTarget_;
+            compReleaseCoeff_ = compReleaseCoeffTarget_;
+            dynSmoothersMoving_ = false;
+            dynPrimed_ = true;
+        }
+
+        // Same definition as the pre-split process(): the Dry copy
+        // was made by processCrush when the engine applies Mix /
+        // Output itself (1x path). smMix_ here is the value from
+        // the previous block (the dynamics smoothers have not
+        // advanced for this block yet), exactly as before.
+        const bool needDryCopy = settings_.applyMixAndOutput
+            && (tMix_ < 1.0f || smMix_ < 0.999999f);
+
+        float minCompGainThisBlock = 1.0f;
+
+        for (int n = 0; n < numSamples; ++n)
+        {
+            float crushedL = left[n];
+            float crushedR = right[n];
+            const float lowLv = lowL[n];
+            const float lowRv = lowR[n];
+
+            if (dynSmoothersMoving_)
+            {
+                bool allConverged = true;
+                allConverged &= advanceSmoother(smOutGain_, tOutGain_, smoothAlphaDyn_);
+                allConverged &= advanceSmoother(smMix_, tMix_, smoothAlphaDyn_);
+                allConverged &= advanceSmoother(smCeilingLin_, tCeilingLin_, smoothAlphaDyn_);
+                allConverged &= advanceSmoother(smThick_, tThick_, smoothAlphaDyn_);
+                allConverged &= advanceSmoother(smAutoGainMix_, tAutoGainMix_, smoothAlphaDyn_);
+                allConverged &= advanceSmoother(smCompAmount_, settings_.compAmount, smoothAlphaDyn_);
+                allConverged &= advanceSmoother(smThreshLin_, tThreshLin_, smoothAlphaDyn_);
+                allConverged &= advanceSmoother(smCompInvDiff_, tCompInvDiff_, smoothAlphaDyn_);
+                allConverged &= advanceSmoother(compAttackCoeff_, compAttackCoeffTarget_, smoothAlphaDyn_);
+                allConverged &= advanceSmoother(compReleaseCoeff_, compReleaseCoeffTarget_, smoothAlphaDyn_);
+                dynSmoothersMoving_ = !allConverged;
             }
 
             // Linked compressor on the high band. The gain-curve
@@ -570,8 +706,8 @@ public:
             // safety limiter. The Dry signal used for the Mix is
             // the raw input and never passes through the blocker,
             // so Mix 0% still nulls exactly.
-            float wetL = dcL_.process(lowL + crushedL);
-            float wetR = dcR_.process(lowR + crushedR);
+            float wetL = dcL_.process(lowLv + crushedL);
+            float wetR = dcR_.process(lowRv + crushedR);
 
             const float peak = std::max(std::abs(wetL), std::abs(wetR));
             float limTarget = 1.0f;
@@ -638,6 +774,20 @@ public:
             const float effOutGain = settings_.applyMixAndOutput ? smOutGain_ : 1.0f;
             float outL = (needDryCopy ? (dryL_[static_cast<size_t>(n)] * (1.0f - effMix) + wetL * effMix) : wetL) * effOutGain;
             float outR = (needDryCopy ? (dryR_[static_cast<size_t>(n)] * (1.0f - effMix) + wetR * effMix) : wetR) * effOutGain;
+
+            // Safety Ceiling is the final stage (audit fix 2026-12-22):
+            // after the Output trim, so the output never exceeds the
+            // ceiling whatever the trim is. The target (not the
+            // smoothed value) is used, so the guarantee holds from
+            // the moment the ceiling is enabled instead of after
+            // the 10 ms smoother ramp. Only when the engine applies
+            // Mix / Output itself (1x); at 2x/4x/8x the wrapper
+            // clamps after its own Mix / Output.
+            if (settings_.applyMixAndOutput && settings_.safetyCeiling == 1)
+            {
+                outL = std::clamp(outL, -tCeilingLin_, tCeilingLin_);
+                outR = std::clamp(outR, -tCeilingLin_, tCeilingLin_);
+            }
             if (!std::isfinite(outL)) outL = 0.0f;
             if (!std::isfinite(outR)) outR = 0.0f;
 
@@ -649,6 +799,21 @@ public:
         smoothedGrDb_ = (maxGrThisBlock > smoothedGrDb_)
             ? maxGrThisBlock
             : smoothedGrDb_ * 0.9f + maxGrThisBlock * 0.1f;
+    }
+
+    // In-place stereo processing at the base rate (1x). Runs the
+    // crush stage and then the dynamics stage on the same buffers;
+    // the output is near-identical to the pre-split single-pass
+    // process() (see testOneXOutputIdentity in BlastEngineTest).
+    // No allocation, no locks.
+    void process(float* left, float* right, int numSamples) noexcept
+    {
+        if (left == nullptr || right == nullptr || numSamples <= 0)
+            return;
+        if (static_cast<size_t>(numSamples) > lowL_.size())
+            return; // caller prepared for a smaller block; never overrun
+        processCrush(left, right, numSamples, lowL_.data(), lowR_.data());
+        processDynamics(left, right, lowL_.data(), lowR_.data(), numSamples);
     }
 
     float getGainReductionDb() const noexcept { return smoothedGrDb_; }
@@ -685,15 +850,65 @@ public:
 
     // Hard: asymmetric hard clip with input gain boost so low-level
     // tracks still saturate smoothly. Positive limit 1 - 0.7*drive,
-    // negative limit 75% of the positive limit.
-    static float hardShape(float x, float drive01) noexcept
+    // negative limit 75% of the positive limit. charGain is the
+    // character gain (1.2 for Hard, 1.0 otherwise).
+    static float hardShape(float x, float drive01, float charGain = 1.0f) noexcept
     {
         if (drive01 <= 0.0f)
             return x;
-        const float driveGain = 1.0f + drive01 * 2.5f;
+        const float driveGain = (1.0f + drive01 * 2.5f) * charGain;
         const float pos = 1.0f - 0.7f * drive01; // 1.0 .. 0.3
         const float neg = pos * 0.75f;
         return std::clamp(x * driveGain, -neg, pos);
+    }
+
+    // Bitcrush: quantize the driven signal to a bit depth that
+    // falls with drive (12 bits at drive 0, 4 bits at drive 100%).
+    // Drive 0 returns the input unchanged, like hardShape.
+    static float bitcrushShape(float x, float drive01, float charGain = 1.0f) noexcept
+    {
+        if (drive01 <= 0.0f)
+            return x;
+        const int bits = static_cast<int>(std::lround(12.0f - 8.0f * std::clamp(drive01, 0.0f, 1.0f)));
+        const float levels = static_cast<float>((1 << bits) - 1);
+        const float q = std::clamp(x * (1.0f + drive01 * 2.5f) * charGain, -1.0f, 1.0f);
+        return std::round(q * levels) / levels;
+    }
+
+    // Rectify: full-wave rectification of the driven signal. The
+    // output is never negative; the Wet-path DC blocker removes
+    // the resulting DC offset. Drive 0 returns the input unchanged.
+    static float rectifyShape(float x, float drive01, float charGain = 1.0f) noexcept
+    {
+        if (drive01 <= 0.0f)
+            return x;
+        return std::abs(x * (1.0f + drive01 * 2.5f) * charGain);
+    }
+
+    // Wavefold: triangle-fold the driven signal into [-1, 1].
+    // Drive 0 returns the input unchanged.
+    static float wavefoldShape(float x, float drive01, float charGain = 1.0f) noexcept
+    {
+        if (drive01 <= 0.0f)
+            return x;
+        float y = x * (1.0f + drive01 * 2.5f) * charGain;
+        float t = std::fmod(y + 1.0f, 4.0f);
+        if (t < 0.0f)
+            t += 4.0f;
+        return (t < 2.0f) ? (t - 1.0f) : (3.0f - t);
+    }
+
+    // Hard-path shaper dispatch (mode from hardShaperForCharacter).
+    // Mode 0 is the classic clip; unknown modes fall back to it.
+    static float hardShapeMode(float x, float drive01, int mode, float charGain = 1.0f) noexcept
+    {
+        switch (mode)
+        {
+            case 1: return bitcrushShape(x, drive01, charGain);
+            case 2: return rectifyShape(x, drive01, charGain);
+            case 3: return wavefoldShape(x, drive01, charGain);
+            default: return hardShape(x, drive01, charGain);
+        }
     }
 
 private:
@@ -858,33 +1073,37 @@ private:
         return static_cast<float>(std::exp(-1.0 / (sampleRate * std::max(0.0001, tauSeconds))));
     }
 
-    // Sample-rate-only coefficients: the 140 Hz mono split, the
-    // limiter / RMS / smoother time constants and the DC blocker
-    // rate. Called from prepare() / setSampleRate() only, so knob
-    // moves and automation never recompute them. The biquad
-    // targets and comp targets also depend on the sample rate,
-    // so they are refreshed here too (via
-    // updateParameterCoefficients()).
+    // Sample-rate-only coefficients. The crush-stage filters (140 Hz
+    // mono split) use the crush rate; the dynamics-stage time
+    // constants (limiter, RMS, Auto-Gain, DC blocker) and the
+    // dynamics smoothers use the base rate. The crush smoothers use
+    // the crush rate. Called from prepare() / setSampleRate() /
+    // setBaseRate() only, so knob moves and automation never
+    // recompute them. The biquad targets and comp targets also
+    // depend on the sample rate, so they are refreshed here too
+    // (via updateParameterCoefficients()).
     void updateSampleRateCoefficients() noexcept
     {
-        const double sr = sampleRate_;
+        const double crushSr = sampleRate_;
+        const double baseSr = baseRate_;
         // The 140 Hz mono split never changes: snap it.
         for (int i = 0; i < 4; ++i)
         {
-            monoLp_[i].setLowpass(140.0f, 0.70710678f, sr);
+            monoLp_[i].setLowpass(140.0f, 0.70710678f, crushSr);
             monoLp_[i].snapCoeffs();
-            monoHp_[i].setHighpass(140.0f, 0.70710678f, sr);
+            monoHp_[i].setHighpass(140.0f, 0.70710678f, crushSr);
             monoHp_[i].snapCoeffs();
         }
-        limiterAttackCoeff_ = onePoleCoeff(0.00005, sr); // 0.05 ms
-        limiterReleaseCoeff_ = onePoleCoeff(0.100, sr);  // 100 ms
-        rmsCoeff_ = onePoleCoeff(0.400, sr);             // 400 ms window
-        autoGainSmoothCoeff_ = onePoleCoeff(0.100, sr);  // 100 ms smoothing
-        smoothAlpha_ = 1.0f - onePoleCoeff(0.010, sr);   // 10 ms smoother
+        limiterAttackCoeff_ = onePoleCoeff(0.00005, baseSr); // 0.05 ms
+        limiterReleaseCoeff_ = onePoleCoeff(0.100, baseSr);  // 100 ms
+        rmsCoeff_ = onePoleCoeff(0.400, baseSr);             // 400 ms window
+        autoGainSmoothCoeff_ = onePoleCoeff(0.100, baseSr);  // 100 ms smoothing
+        smoothAlphaCrush_ = 1.0f - onePoleCoeff(0.010, crushSr); // 10 ms smoother
+        smoothAlphaDyn_ = 1.0f - onePoleCoeff(0.010, baseSr);    // 10 ms smoother
         agSmooth16_ = 1.0f - std::pow(autoGainSmoothCoeff_, 16.0f);
-        agMaxStep_ = 12.0f * 16.0f / static_cast<float>(sr);
-        dcL_.setSampleRate(sr);
-        dcR_.setSampleRate(sr);
+        agMaxStep_ = 12.0f * 16.0f / static_cast<float>(baseSr);
+        dcL_.setSampleRate(baseSr);
+        dcR_.setSampleRate(baseSr);
         updateParameterCoefficients();
     }
 
@@ -895,7 +1114,7 @@ private:
     // (coeffDirty), and from updateSampleRateCoefficients().
     void updateParameterCoefficients() noexcept
     {
-        const double sr = sampleRate_;
+        const double sr = sampleRate_; // crush rate for the biquads
         // Linkwitz-Riley 2nd-order crossover: two cascaded Butterworth
         // (Q = 1/sqrt(2)) low-pass sections and two matching high-pass
         // sections. Low + high is flat in magnitude (all-pass sum).
@@ -917,12 +1136,11 @@ private:
                 lpf_[i].setLowpass(settings_.lpfCutoffHz, q, sr);
         }
 
-        // Character tone shaping: subtle presence / air shelf per mode.
+        // Character tone shaping: subtle presence / air shelf per mode
+        // (shared table with the visualizer, see charShelf()).
         float charFreq = 3000.0f;
         float charGainDb = 0.0f;
-        if (settings_.character == 1)      { charFreq = 2200.0f; charGainDb = 1.5f; } // Punch
-        else if (settings_.character == 2) { charFreq = 3500.0f; charGainDb = 3.0f; } // Bright
-        else if (settings_.character == 3) { charFreq = 2500.0f; charGainDb = 2.0f; } // Hard
+        charShelf(settings_.character, charFreq, charGainDb);
         charTargetBypass_ = (charGainDb == 0.0f);
         for (int i = 0; i < 2; ++i)
         {
@@ -933,15 +1151,15 @@ private:
         }
 
         const CompParams cp = compParams(settings_.compAmount, settings_.thick, settings_.character);
-        compAttackCoeffTarget_ = onePoleCoeff(cp.attackMs * 0.001, sr);
-        compReleaseCoeffTarget_ = onePoleCoeff(cp.releaseMs * 0.001, sr);
+        compAttackCoeffTarget_ = onePoleCoeff(cp.attackMs * 0.001, baseRate_);
+        compReleaseCoeffTarget_ = onePoleCoeff(cp.releaseMs * 0.001, baseRate_);
         coeffsMoving_ = false;
         for (const auto& b : subLp_) coeffsMoving_ |= !b.converged;
         for (const auto& b : subHp_) coeffsMoving_ |= !b.converged;
         for (const auto& b : lpf_) coeffsMoving_ |= !b.converged;
         for (const auto& b : charFilter_) coeffsMoving_ |= !b.converged;
         // Comp attack/release coefficient targets may have moved.
-        smoothersMoving_ = true;
+        dynSmoothersMoving_ = true;
         coeffsValid_ = true;
     }
 
@@ -981,13 +1199,14 @@ private:
         tCompInvDiff_ = 1.0f - 1.0f / compRatio;
 
         targetsValid_ = true;
-        smoothersMoving_ = true;
+        crushSmoothersMoving_ = true;
+        dynSmoothersMoving_ = true;
     }
 
     // Derived per-sample crush constants. Only the part whose
     // inputs moved is recomputed: when only Output / Mix (or any
-    // other non-crush smoother) is moving, smoothersMoving_ is
-    // true but the Warm inputs are unchanged, so the fastTanh /
+    // other non-crush smoother) is moving, crushSmoothersMoving_
+    // is true but the Warm inputs are unchanged, so the fastTanh /
     // division below is skipped. The previous inputs start at
     // -1 (outside the 0..1 range), so the first call always
     // computes. driveSum_ itself is one add and always updated.
@@ -1020,7 +1239,8 @@ private:
     static constexpr float kLog2_10Over20 = 0.1660964047443681f; // log2(10) / 20
 
     BlastSettings settings_;
-    double sampleRate_ = 44100.0;
+    double sampleRate_ = 44100.0; // crush-stage rate (base x OS factor)
+    double baseRate_ = 44100.0;   // host rate (dynamics-stage rate)
     double maxSampleRate_ = 44100.0;
     int maxBlockSize_ = 512;
     bool coeffsValid_ = false;
@@ -1040,15 +1260,18 @@ private:
     float tHardCharGain_ = 1.0f;
     float tThreshLin_ = 1.0f;
     float tCompInvDiff_ = 0.0f;
-    float smoothAlpha_ = 0.0f;
+    float smoothAlphaCrush_ = 0.0f; // 10 ms one-pole step at the crush rate
+    float smoothAlphaDyn_ = 0.0f;   // 10 ms one-pole step at the base rate
     float agSmooth16_ = 0.0f;
     float agMaxStep_ = 0.0f;
     float agGainLin_ = 1.0f;
-    bool smoothersMoving_ = true;
+    bool crushSmoothersMoving_ = true;
+    bool dynSmoothersMoving_ = true;
     bool coeffsMoving_ = true;
 
     // Derived crush constants (see recomputeDerived()).
     float driveSum_ = 0.0f;
+    int hardShaper_ = 0; // from hardShaperForCharacter(character)
     float warmK_ = 0.5f;
     float warmInvT_ = 1.0f;
     float warmAsym_ = 0.0f;
@@ -1075,8 +1298,11 @@ private:
     bool charTargetBypass_ = true;
 
     // Smoothed parameter values (10 ms one-pole, advanced per
-    // sample in process(); snapped to target after reset()).
-    bool smoothersPrimed_ = false;
+    // sample in the stage that uses them; snapped to target after
+    // reset()). Crush smoothers advance in processCrush, dynamics
+    // smoothers in processDynamics.
+    bool crushPrimed_ = false;
+    bool dynPrimed_ = false;
     float smInGain_ = 1.0f;
     float smOutGain_ = 1.0f;
     float smMix_ = 1.0f;
@@ -1114,6 +1340,9 @@ private:
 
     std::vector<float> dryL_;
     std::vector<float> dryR_;
+    // Low-band scratch for the 1x process() (crush -> dynamics).
+    std::vector<float> lowL_;
+    std::vector<float> lowR_;
 };
 
 } // namespace sdblast

@@ -369,9 +369,12 @@ private:
         float warmW = 0.0f;
         float hardW = 0.0f;
         float driveSum = 0.0f;
-        float hGain = 1.0f;
-        float hPos = 1.0f;
-        float hNeg = 0.75f;
+        // Hard-path shaper (see hardShaperForCharacter) and the
+        // character gain (1.2 for Hard, 1.0 otherwise). The
+        // transfer curve is drawn through the engine's shaper
+        // (hardShapeMode), so it cannot drift from the audio path.
+        int hardShaper = 0;
+        float charGain = 1.0f;
     };
 
     TransferCoeffs transferCoeffs() const noexcept
@@ -383,9 +386,8 @@ private:
         c.warmW = cachedWarm * 0.01f;
         c.hardW = cachedHard * 0.01f;
         c.driveSum = c.warmW + c.hardW;
-        c.hGain = (1.0f + c.hardW * 2.5f) * ((cachedChar == 3) ? 1.2f : 1.0f);
-        c.hPos = 1.0f - 0.7f * c.hardW;
-        c.hNeg = c.hPos * 0.75f;
+        c.hardShaper = sdblast::hardShaperForCharacter(cachedChar);
+        c.charGain = (cachedChar == 3) ? 1.2f : 1.0f;
         return c;
     }
 
@@ -396,7 +398,7 @@ private:
         if (c.driveSum > 0.0f)
         {
             const float w = (c.warmW > 0.0f) ? BlastEngine::warmShape(driveIn, c.warmW, cachedChar) : out;
-            const float h = (c.hardW > 0.0f) ? std::clamp(driveIn * c.hGain, -c.hNeg, c.hPos) : out;
+            const float h = (c.hardW > 0.0f) ? BlastEngine::hardShapeMode(driveIn, c.hardW, c.hardShaper, c.charGain) : out;
 
             if (c.driveSum <= 1.0f)
                 out = (1.0f - c.driveSum) * out + c.warmW * w + c.hardW * h;
@@ -491,9 +493,9 @@ private:
 
         BiquadMag shelf {};
         float charFreq = 3000.0f, charGainDb = 0.0f;
-        if (cachedChar == 1)      { charFreq = 2200.0f; charGainDb = 1.5f; }
-        else if (cachedChar == 2) { charFreq = 3500.0f; charGainDb = 3.0f; }
-        else if (cachedChar == 3) { charFreq = 2500.0f; charGainDb = 2.0f; }
+        // Shared table with the engine (see charShelf()): the drawn
+        // curve cannot drift from the audio path.
+        sdblast::charShelf(cachedChar, charFreq, charGainDb);
         // Same gate as BlastEngine: the shelf only shapes the audio
         // while Warm/Hard drive or Comp is above zero, so it is
         // only drawn then (Warm=0, Hard=0, Comp=0, Bright is flat).

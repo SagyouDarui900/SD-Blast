@@ -178,6 +178,8 @@ void testNullMixZero2x()
     testNullMixZeroOversampled(1, "2x", 1000.0);
     testNullMixZeroOversampled(2, "4x", 100.0);
     testNullMixZeroOversampled(2, "4x", 1000.0);
+    testNullMixZeroOversampled(3, "8x", 100.0);
+    testNullMixZeroOversampled(3, "8x", 1000.0);
 }
 
 void testNullMixZeroAll()
@@ -188,7 +190,7 @@ void testNullMixZeroAll()
     // at every oversampling factor and every frequency (spec 9.1:
     // residual below -90 dBFS). Compare output[n] with input[n -
     // latency], where latency is the value reported to the host.
-    const float osChoices[] = { 0.0f, 1.0f, 2.0f }; // 1x, 2x, 4x
+    const float osChoices[] = { 0.0f, 1.0f, 2.0f, 3.0f }; // 1x, 2x, 4x, 8x
     const double freqs[] = { 100.0, 1000.0, 5000.0 };
     for (float osChoice : osChoices)
     {
@@ -290,6 +292,194 @@ void testCeiling()
         CHECK(maxOut <= ceilingLin * 1.01f);
     }
     std::cout << "  [OK] safety ceiling via processor (1x and 2x)\n";
+}
+
+void testOsSplitOutputClose()
+{
+    // OS-split characterization (audit fix 2026-12-22): the
+    // compressor / limiter move from the oversampled rate to the
+    // base rate, so the 2x/4x output changes. The 1x output must
+    // stay near-identical (see testOneXOutputIdentity in
+    // BlastEngineTest). The constants below are the pre-split
+    // (b4f8064) last-block peak / RMS for this exact signal,
+    // measured 2026-12-22 on this toolchain; the post-split
+    // values measured the same day were 1x 0.240114 / 0.154148
+    // (diff ~6e-6), 2x 0.283842 / 0.14922 (peak -4.9%, RMS
+    // -2.0%), 4x 0.276088 / 0.157449 (peak -7.6%, RMS -2.2%).
+    // The tolerances (peak 10%, RMS 4%) cover that measured
+    // rate-change difference with margin and catch a gross
+    // regression; the sound change itself needs a listening
+    // check on the real machine.
+    const float preSplitPeak[3] = { 0.240108f, 0.298442f, 0.298714f };
+    const float preSplitRms[3]  = { 0.154143f, 0.152278f, 0.160953f };
+    for (int os = 0; os <= 2; ++os)
+    {
+        SDBlastAudioProcessor proc;
+        proc.prepareToPlay(kSampleRate, 512);
+        setCleanDefaults(proc);
+        setParam(proc, "character", 2.0f);
+        setParam(proc, "macro", 60.0f);
+        setParam(proc, "warm_drive", 60.0f);
+        setParam(proc, "hard_drive", 40.0f);
+        setParam(proc, "comp_amount", 50.0f);
+        setParam(proc, "input_drive", 6.0f);
+        setParam(proc, "sub_protect", 1.0f);
+        setParam(proc, "sub_bypass", 120.0f);
+        setParam(proc, "low_mono", 1.0f);
+        setParam(proc, "lpf_cutoff", 5000.0f);
+        setParam(proc, "lpf_res", 40.0f);
+        setParam(proc, "thick", 1.0f);
+        setParam(proc, "auto_gain", 1.0f);
+        setParam(proc, "safety_ceiling", 1.0f);
+        setParam(proc, "mix", 80.0f);
+        setParam(proc, "output", -3.0f);
+        setParam(proc, "oversampling", static_cast<float>(os));
+
+        juce::AudioBuffer<float> buffer(2, 512);
+        juce::MidiBuffer midi;
+        uint32_t seed = 0x12345678u;
+        double phase1 = 0.0, phase2 = 0.0;
+        float lastPeak = 0.0f, lastRms = 0.0f;
+        for (int b = 0; b < 300; ++b)
+        {
+            for (int i = 0; i < 512; ++i)
+            {
+                seed = seed * 1664525u + 1013904223u;
+                const float noise = static_cast<float>(seed >> 8) * (1.0f / 16777216.0f) - 0.5f;
+                const float v = 0.3f * static_cast<float>(std::sin(phase1))
+                    + 0.2f * static_cast<float>(std::sin(phase2)) + 0.1f * noise;
+                buffer.setSample(0, i, v);
+                buffer.setSample(1, i, v);
+                phase1 += 2.0 * 3.141592653589793 * 440.0 / kSampleRate;
+                phase2 += 2.0 * 3.141592653589793 * 1234.0 / kSampleRate;
+            }
+            proc.processBlock(buffer, midi);
+            lastPeak = bufferPeak(buffer);
+            lastRms = bufferRms(buffer);
+        }
+        std::cout << "  OS " << (os == 0 ? "1x" : os == 1 ? "2x" : "4x")
+                  << " rich-signal last-block peak " << lastPeak << ", RMS " << lastRms << "\n";
+        CHECK(std::isfinite(lastPeak) && std::isfinite(lastRms));
+        CHECK(std::abs(lastPeak - preSplitPeak[os]) <= 0.10f * preSplitPeak[os]);
+        CHECK(std::abs(lastRms - preSplitRms[os]) <= 0.04f * preSplitRms[os]);
+    }
+    std::cout << "  [OK] OS split output characterization (values printed above)\n";
+}
+
+void testCeilingAfterOutputTrimViaProcessor()
+{
+    // P0 (audit fix 2026-12-22): the Safety Ceiling sits after the
+    // Output trim, so Output +12 dB must not push the output past
+    // -0.2 dBFS at 1x or 2x. Pre-fix this produced about +11.8 dBFS.
+    for (int os = 0; os <= 1; ++os)
+    {
+        SDBlastAudioProcessor proc;
+        proc.prepareToPlay(kSampleRate, 512);
+        setCleanDefaults(proc);
+        setParam(proc, "oversampling", static_cast<float>(os));
+        setParam(proc, "safety_ceiling", 1.0f); // -0.2 dB
+        setParam(proc, "output", 12.0f);
+        juce::AudioBuffer<float> buffer(2, 512);
+        juce::MidiBuffer midi;
+        const float ceilingLin = std::pow(10.0f, -0.2f / 20.0f);
+        float maxOut = 0.0f;
+        for (int b = 0; b < 8; ++b)
+        {
+            fillSine(buffer, 2.0f, 1000.0);
+            proc.processBlock(buffer, midi);
+            maxOut = std::max(maxOut, bufferPeak(buffer));
+        }
+        std::cout << "  ceiling + Output +12 dB OS " << (os == 0 ? "1x" : "2x")
+                  << ": max out " << maxOut << "\n";
+        CHECK(maxOut <= ceilingLin * 1.01f);
+    }
+    std::cout << "  [OK] safety ceiling holds with Output +12 dB via processor (1x and 2x)\n";
+}
+
+void testLatencyValues()
+{
+    // P2 (audit fix 2026-12-22): the 4x PDC of 6 samples had no
+    // test assertion (only 2x == 4 was checked). Latencies are the
+    // JUCE half-band polyphase IIR group delays, rounded to
+    // integers. 8x is 6, not 8: the per-stage delays shrink with
+    // the stage rate. (An impulse-response peak does not equal the
+    // group delay for these minimum-phase IIR filters — the 2x
+    // wet impulse peak sits at 5 samples against a reported 4 —
+    // so the peak position is not used as the assertion here.)
+    struct Case { float choice; int expected; const char* label; };
+    for (const auto& c : { Case { 0.0f, 0, "1x" }, Case { 1.0f, 4, "2x" }, Case { 2.0f, 6, "4x" }, Case { 3.0f, 6, "8x" } })
+    {
+        SDBlastAudioProcessor proc;
+        proc.prepareToPlay(kSampleRate, 512);
+        setCleanDefaults(proc);
+        setParam(proc, "oversampling", c.choice);
+        juce::AudioBuffer<float> buffer(2, 512);
+        juce::MidiBuffer midi;
+        buffer.clear();
+        proc.processBlock(buffer, midi);
+        const int latency = proc.getLatencySamples();
+        std::cout << "  latency " << c.label << ": " << latency << " samples (expected "
+                  << c.expected << ")\n";
+        CHECK(latency == c.expected);
+    }
+    std::cout << "  [OK] reported latencies 1x/2x/4x/8x (0/4/6/6 samples)\n";
+}
+
+void testAbPersistence()
+{
+    // P1 (audit fix 2026-12-22): A/B slots and the active slot are
+    // part of the saved state (schemaVersion 2, SD-Voice pattern).
+    // Previously setStateInformation reset them, so a saved project
+    // lost both slots on reload.
+    SDBlastAudioProcessor proc;
+    proc.prepareToPlay(kSampleRate, 512);
+    setParam(proc, "warm_drive", 20.0f);
+    proc.storeAbSlot(0);
+    proc.recallAbSlot(1); // first B click: seed + switch
+    CHECK(proc.getAbActiveSlot() == 1);
+    setParam(proc, "warm_drive", 70.0f);
+    proc.storeAbSlot(1);
+    proc.recallAbSlot(0);
+    CHECK(proc.getAbActiveSlot() == 0);
+    checkNear(getPlain(proc, "warm_drive"), 20.0f, 0.1f, "A slot warm before save");
+
+    juce::MemoryBlock state;
+    proc.getStateInformation(state);
+    CHECK(state.getSize() > 0);
+
+    SDBlastAudioProcessor proc2;
+    proc2.prepareToPlay(kSampleRate, 512);
+    proc2.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    CHECK(proc2.getAbActiveSlot() == 0);
+    CHECK(proc2.hasAbSlot(0) && proc2.hasAbSlot(1));
+    checkNear(getPlain(proc2, "warm_drive"), 20.0f, 0.1f, "A slot warm persists");
+    proc2.recallAbSlot(1);
+    CHECK(proc2.getAbActiveSlot() == 1);
+    checkNear(getPlain(proc2, "warm_drive"), 70.0f, 0.1f, "B slot warm persists");
+    proc2.recallAbSlot(0);
+    checkNear(getPlain(proc2, "warm_drive"), 20.0f, 0.1f, "A slot warm persists after B recall");
+
+    // Old-format state (no A/B data, no schemaVersion, as saved by
+    // v0.1.10): loads with slot A seeded from the restored
+    // parameters and slot B never-stored.
+    {
+        auto tree = proc.getAPVTS().copyState();
+        tree.setProperty("presetIndex", 0, nullptr);
+        std::unique_ptr<juce::XmlElement> xml(tree.createXml());
+        juce::MemoryBlock oldState;
+        juce::AudioProcessor::copyXmlToBinary(*xml, oldState);
+        SDBlastAudioProcessor proc3;
+        proc3.prepareToPlay(kSampleRate, 512);
+        proc3.setStateInformation(oldState.getData(), static_cast<int>(oldState.getSize()));
+        CHECK(proc3.getAbActiveSlot() == 0);
+        CHECK(proc3.hasAbSlot(0) && !proc3.hasAbSlot(1));
+        checkNear(getPlain(proc3, "warm_drive"), 20.0f, 0.1f, "old state seeds A from restored params");
+        // The seeded A slot recalls the restored value after edits.
+        setParam(proc3, "warm_drive", 55.0f);
+        proc3.recallAbSlot(0);
+        checkNear(getPlain(proc3, "warm_drive"), 20.0f, 0.1f, "seeded A recalls restored warm");
+    }
+    std::cout << "  [OK] A/B slots persist through state save/restore (schemaVersion 2)\n";
 }
 
 void testSubProtect()
@@ -734,12 +924,18 @@ void testLinkWatchAndAbSlots()
     proc4.recallAbSlot(1);
     checkNear(getPlain(proc4, "warm_drive"), 70.0f, 0.1f, "recall B restores warm");
 
-    // State restore resets the A/B slots.
+    // State restore keeps the A/B slots now (schemaVersion 2, see
+    // testAbPersistence): restoring the same state preserves them
+    // and the active slot (B was active when the state was saved).
     juce::MemoryBlock state4;
     proc4.getStateInformation(state4);
     proc4.setStateInformation(state4.getData(), static_cast<int>(state4.getSize()));
-    CHECK(proc4.getAbActiveSlot() == 0);
-    CHECK(!proc4.hasAbSlot(0) && !proc4.hasAbSlot(1));
+    CHECK(proc4.getAbActiveSlot() == 1);
+    CHECK(proc4.hasAbSlot(0) && proc4.hasAbSlot(1));
+    proc4.recallAbSlot(0);
+    checkNear(getPlain(proc4, "warm_drive"), 20.0f, 0.1f, "A slot survives state restore");
+    proc4.recallAbSlot(1);
+    checkNear(getPlain(proc4, "warm_drive"), 70.0f, 0.1f, "B slot survives state restore");
 
     std::cout << "  [OK] processor link watch, link state save/restore, A/B slots\n";
 }
@@ -929,6 +1125,9 @@ int main()
     testNullMixZeroAll();
     testNullMixZeroInputDrive();
     testCeiling();
+    testCeilingAfterOutputTrimViaProcessor();
+    testLatencyValues();
+    testOsSplitOutputClose();
     testSubProtect();
     testAutoGain();
     testMacroLink();
@@ -939,6 +1138,7 @@ int main()
     testEditorLayoutAndRestore();
     testBypassLatencyAndLargeBlock();
     testLinkWatchAndAbSlots();
+    testAbPersistence();
     testHostBypassPdcAndCrossfade();
     testAutoGainPreservedThroughBypass();
 

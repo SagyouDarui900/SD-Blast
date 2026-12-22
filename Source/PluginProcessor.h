@@ -98,9 +98,12 @@ public:
     // Macro link state, held by the processor so they survive the
     // editor being closed and reopened. recallAbSlot on a
     // never-stored slot seeds it with the current state and
-    // switches to it (first click is a no-op sound-wise). Slots are
-    // not part of the saved state and are reset by
-    // setStateInformation (same as SD-EQ / SD-Tune / SD-Duck).
+    // switches to it (first click is a no-op sound-wise). Slots
+    // are part of the saved state (schemaVersion 2, audit fix
+    // 2026-12-22): getStateInformation stores both slots and the
+    // active slot, setStateInformation restores them. States
+    // saved before that (no A/B data) load with slot A seeded
+    // from the restored parameters and slot B never-stored.
     void storeAbSlot(int slot);
     void recallAbSlot(int slot);
     int getAbActiveSlot() const noexcept { return abActiveSlot; }
@@ -118,12 +121,13 @@ public:
     static int getNumPresets() noexcept { return 12; }
     static juce::String getPresetName(int presetIndex);
 
-    // Parameter IDs (spec 5.3, 17 items, plus bypass like SD-Maxi)
+    // Parameter IDs (spec 5.3, 18 items, plus bypass like SD-Maxi)
     static const juce::String paramCharacter;
     static const juce::String paramMacro;
     static const juce::String paramInputDrive;
     static const juce::String paramSubProtect;
     static const juce::String paramSubBypass;
+    static const juce::String paramSubWarm;
     static const juce::String paramLowMono;
     static const juce::String paramWarmDrive;
     static const juce::String paramHardDrive;
@@ -171,7 +175,7 @@ private:
     sdblast::BlastEngine engine;
 
     // Raw parameter pointers cached once in the constructor so
-    // processBlock does not repeat 18 string-keyed APVTS lookups
+    // processBlock does not repeat 19 string-keyed APVTS lookups
     // per block. The pointers stay valid for the processor's
     // lifetime (parameters are created with the APVTS layout).
     std::atomic<float>* pCharacter = nullptr;
@@ -179,6 +183,7 @@ private:
     std::atomic<float>* pInputDrive = nullptr;
     std::atomic<float>* pSubProtect = nullptr;
     std::atomic<float>* pSubBypass = nullptr;
+    std::atomic<float>* pSubWarm = nullptr;
     std::atomic<float>* pLowMono = nullptr;
     std::atomic<float>* pWarmDrive = nullptr;
     std::atomic<float>* pHardDrive = nullptr;
@@ -195,12 +200,30 @@ private:
 
     // Oversamplers are constructed once (factor fixed at construction) and
     // selected at run time, so switching the factor never allocates.
+    // The low band (Sub Protect) runs through a second oversampler
+    // pair of the same factor (audit fix 2026-12-22): the low band
+    // is produced at the crush rate, so it must be downsampled by
+    // its own filter pair (re-using the high-band downsampler would
+    // filter the low band twice).
     juce::dsp::Oversampling<float> oversampling2x;
     juce::dsp::Oversampling<float> oversampling4x;
+    juce::dsp::Oversampling<float> oversampling8x;
+    juce::dsp::Oversampling<float> oversampling2xLow;
+    juce::dsp::Oversampling<float> oversampling4xLow;
+    juce::dsp::Oversampling<float> oversampling8xLow;
+    // Safety Ceiling level (-0.2 dBFS) as a linear gain, used by the
+    // final clamp after the Output trim (audit fix 2026-12-22).
+    // The value lives in PluginProcessor.cpp (kMinus02dBLin).
     std::array<std::vector<float>, 2> dryDelayBuffer;
     int dryDelayWritePos = 0;
+    // Low-band scratch at the base rate for the oversampling path:
+    // the low oversampler downsamples into it, and the engine's
+    // dynamics stage reads it. Sized in prepareToPlay; chunked
+    // use only. (The crush-rate low band goes straight into the
+    // low oversampler's internal upsampled buffer.)
+    juce::AudioBuffer<float> lowBaseBuffer;
     int preparedBlockSize = 512;
-    int currentFactor = 1; // 1, 2 or 4
+    int currentFactor = 1; // 1, 2, 4 or 8
 
     // Mix / Output smoothing for the oversampling path, where the
     // wrapper (not the engine) applies them against the delayed

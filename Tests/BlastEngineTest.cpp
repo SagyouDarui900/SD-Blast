@@ -745,6 +745,191 @@ void testCoeffAndSmootherConvergence()
     CHECK(std::abs(rmsFresh - rmsChanged) < 0.005f);
     std::cout << "  [OK] smoother/coeff convergence reaches the snapped steady state\n";
 }
+void testCeilingAfterOutputTrim()
+{
+    // P0 (audit fix 2026-12-22): the Safety Ceiling sits after the
+    // Output trim, so Output +12 dB must not push the output past
+    // -0.2 dBFS. Pre-fix the trim was applied after the ceiling
+    // and this input produced about +11.8 dBFS.
+    sdblast::BlastEngine eng;
+    eng.prepare(kSampleRate, kBlock);
+    auto s = baseSettings();
+    s.safetyCeiling = 1;
+    s.outputDb = 12.0f;
+    eng.setSettings(s);
+    std::vector<float> l(kBlock), r(kBlock);
+    float maxOut = 0.0f;
+    for (int b = 0; b < 8; ++b)
+    {
+        fillSine(l, r, 2.0f, 1000.0);
+        eng.process(l.data(), r.data(), kBlock);
+        maxOut = std::max(maxOut, peakOf(l, r));
+    }
+    const float ceilingLin = std::pow(10.0f, -0.2f / 20.0f);
+    std::cout << "  ceiling + Output +12 dB: max out " << maxOut << ", ceiling " << ceilingLin << "\n";
+    CHECK(maxOut <= ceilingLin * 1.001f);
+    std::cout << "  [OK] safety ceiling holds with Output +12 dB (ceiling after trim)\n";
+}
+
+void testSubWarmOff()
+{
+    // P1 (audit fix 2026-12-22): Sub Protect's low-band Warm is
+    // switchable (subWarmAmount 0 = clean low band, 0.5 = the
+    // previous always-on 50% blend). 50 Hz, Warm 100% + Hard 100%,
+    // Sub Protect ON: with 0 the low band passes clean (measured
+    // THD 0.02%, like Hard-only); with 0.5 it is saturated
+    // (measured THD 10.88%).
+    auto s = baseSettings();
+    s.macro = 0.0f;
+    s.warmDrive = 100.0f;
+    s.hardDrive = 100.0f;
+    s.subProtect = true;
+    s.subBypassHz = 90.0f;
+    s.subWarmAmount = 0.0f;
+    const double thdOff = measureThd(s, 50.0, 0.5f);
+    s.subWarmAmount = 0.5f;
+    const double thdHalf = measureThd(s, 50.0, 0.5f);
+    std::cout << "  50 Hz Sub ON THD: subWarm 0: " << thdOff << "%, 0.5: " << thdHalf << "%\n";
+    CHECK(thdOff < 3.0);
+    CHECK(thdHalf > 8.0);
+    CHECK(thdHalf > thdOff * 3.0);
+    std::cout << "  [OK] Sub Protect low-band Warm switch (0% / 50%)\n";
+}
+
+void testHardShapers()
+{
+    // P2 (audit fix 2026-12-22): Bitcrush / Rectify / Wavefold
+    // shapers (Characters 4/5/6) as alternatives to the classic
+    // asymmetric hard clip (Character 0..3 keep the classic clip).
+    CHECK(sdblast::hardShaperForCharacter(0) == 0);
+    CHECK(sdblast::hardShaperForCharacter(3) == 0);
+    CHECK(sdblast::hardShaperForCharacter(4) == 1);
+    CHECK(sdblast::hardShaperForCharacter(5) == 2);
+    CHECK(sdblast::hardShaperForCharacter(6) == 3);
+    CHECK(sdblast::hardShaperForCharacter(7) == 0);
+    CHECK(sdblast::hardShaperForCharacter(-1) == 0);
+
+    // Classic: unchanged (positive limit 0.3, negative -0.225 at drive 100%).
+    checkNear(sdblast::BlastEngine::hardShape(10.0f, 1.0f), 0.3f, 1e-6f, "classic hard positive limit");
+    checkNear(sdblast::BlastEngine::hardShapeMode(10.0f, 1.0f, 0), 0.3f, 1e-6f, "hardShapeMode classic");
+
+    // Bitcrush: drive 100% quantizes to 4 bits (15 levels over [-1, 1]).
+    // Input gain is 1 + 2.5 * drive, so 0.5 -> 1.75 -> clamped to 1.0.
+    checkNear(sdblast::BlastEngine::bitcrushShape(0.5f, 1.0f), 1.0f, 1e-6f, "bitcrush clamps and quantizes");
+    // 0.1 -> 0.35 -> nearest 1/15 step: 0.35 * 15 = 5.25 -> 5/15.
+    checkNear(sdblast::BlastEngine::bitcrushShape(0.1f, 1.0f), 5.0f / 15.0f, 1e-6f, "bitcrush 4-bit step");
+    checkNear(sdblast::BlastEngine::bitcrushShape(0.37f, 0.0f), 0.37f, 1e-6f, "bitcrush drive 0 identity");
+    checkNear(sdblast::BlastEngine::hardShapeMode(0.1f, 1.0f, 1), 5.0f / 15.0f, 1e-6f, "hardShapeMode bitcrush");
+
+    // Rectify: full-wave, output never negative.
+    checkNear(sdblast::BlastEngine::rectifyShape(-0.5f, 1.0f), 1.75f, 1e-6f, "rectify negative input");
+    checkNear(sdblast::BlastEngine::rectifyShape(0.5f, 1.0f), 1.75f, 1e-6f, "rectify positive input");
+    checkNear(sdblast::BlastEngine::rectifyShape(0.37f, 0.0f), 0.37f, 1e-6f, "rectify drive 0 identity");
+    CHECK(sdblast::BlastEngine::rectifyShape(-2.0f, 0.5f) >= 0.0f);
+    checkNear(sdblast::BlastEngine::hardShapeMode(-0.5f, 1.0f, 2), 1.75f, 1e-6f, "hardShapeMode rectify");
+
+    // Wavefold: triangle fold into [-1, 1] (gain 1 + 2.5 * drive).
+    // 0.5 * 3.5 = 1.75 -> 2 - 1.75 = 0.25; 1.0 * 3.5 = 3.5 -> 3.5 - 4 = -0.5.
+    checkNear(sdblast::BlastEngine::wavefoldShape(0.5f, 1.0f), 0.25f, 1e-6f, "wavefold 1.75 -> 0.25");
+    checkNear(sdblast::BlastEngine::wavefoldShape(1.0f, 1.0f), -0.5f, 1e-6f, "wavefold 3.5 -> -0.5");
+    checkNear(sdblast::BlastEngine::wavefoldShape(-0.5f, 1.0f), -0.25f, 1e-6f, "wavefold -1.75 -> -0.25");
+    checkNear(sdblast::BlastEngine::wavefoldShape(0.37f, 0.0f), 0.37f, 1e-6f, "wavefold drive 0 identity");
+    CHECK(std::abs(sdblast::BlastEngine::wavefoldShape(2.0f, 1.0f)) <= 1.0f);
+    checkNear(sdblast::BlastEngine::hardShapeMode(0.5f, 1.0f, 3), 0.25f, 1e-6f, "hardShapeMode wavefold");
+
+    // Through the engine: the new characters saturate hard (THD well
+    // above the clean path) and differ from the classic Hard character.
+    for (int character : { 4, 5, 6 })
+    {
+        auto s = baseSettings();
+        s.character = character;
+        s.macro = 0.0f;
+        s.warmDrive = 30.0f;
+        s.hardDrive = 80.0f;
+        s.compAmount = 0.0f;
+        const double thd = measureThd(s, 1000.0, 0.5f);
+        std::cout << "  character " << character << " THD 1 kHz: " << thd << "%\n";
+        CHECK(thd > 10.0);
+    }
+    std::cout << "  [OK] Bitcrush / Rectify / Wavefold shapers (Characters 4/5/6)\n";
+}
+
+void testOneXOutputIdentity()
+{
+    // Output-identity guard for the OS-split refactor (audit fix
+    // 2026-12-22): at 1x the crush and dynamics stages run at the
+    // same rate, so splitting the single-pass process() into two
+    // stages must not change the output. Constants recorded from
+    // the pre-split build on this toolchain (2026-12-22); the
+    // input is a deterministic mix of sines plus a fixed-seed
+    // pseudo-random sequence, so the run is reproducible.
+    // Note: the match is near-identical, not bit-identical. The
+    // input-RMS estimate (Auto-Gain) is now updated in the crush
+    // pass, so when the Auto-Gain target updates in the dynamics
+    // pass it has already seen the remainder of the current block
+    // (up to 512 samples / 11.6 ms of a 400 ms window). Measured
+    // effect on this signal: peak/RMS/sample differ by about
+    // 6e-6 (below -100 dBFS); the tolerance below (1e-4) covers
+    // it with headroom while still catching any real DSP mistake
+    // (a wrong coefficient moves the output by far more).
+    auto s = baseSettings();
+    s.character = 2;
+    s.macro = 60.0f;
+    s.inputDriveDb = 6.0f;
+    s.subProtect = true;
+    s.subBypassHz = 120.0f;
+    s.lowMono = true;
+    s.warmDrive = 60.0f;
+    s.hardDrive = 40.0f;
+    s.lpfCutoffHz = 5000.0f;
+    s.lpfRes = 40.0f;
+    s.compAmount = 50.0f;
+    s.thick = true;
+    s.autoGain = true;
+    s.safetyCeiling = 1;
+    s.mix = 80.0f;
+    s.outputDb = -3.0f;
+
+    sdblast::BlastEngine eng;
+    eng.prepare(kSampleRate, kBlock);
+    eng.setSettings(s);
+    std::vector<float> l(kBlock), r(kBlock);
+    uint32_t seed = 0x12345678u;
+    auto nextRand = [&seed]()
+    {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<float>(seed >> 8) * (1.0f / 16777216.0f) - 0.5f;
+    };
+    double phase1 = 0.0, phase2 = 0.0;
+    float lastPeak = 0.0f, lastRms = 0.0f, lastSample = 0.0f;
+    for (int b = 0; b < 300; ++b)
+    {
+        for (int i = 0; i < kBlock; ++i)
+        {
+            const float v = 0.3f * static_cast<float>(std::sin(phase1))
+                + 0.2f * static_cast<float>(std::sin(phase2))
+                + 0.1f * nextRand();
+            l[static_cast<size_t>(i)] = v;
+            r[static_cast<size_t>(i)] = v;
+            phase1 += 2.0 * 3.141592653589793 * 440.0 / kSampleRate;
+            phase2 += 2.0 * 3.141592653589793 * 1234.0 / kSampleRate;
+        }
+        eng.process(l.data(), r.data(), kBlock);
+        lastPeak = peakOf(l, r);
+        lastRms = rmsOf(l, r);
+        lastSample = l[100];
+    }
+    std::cout << "  1x identity: last-block peak " << lastPeak << ", RMS " << lastRms
+              << ", sample[100] " << lastSample << "\n";
+    // Pre-split baseline (2026-12-22): peak 0.235373, RMS 0.153163,
+    // sample[100] -0.11942. Post-split measured: peak 0.235378,
+    // RMS 0.153168, sample[100] -0.119426.
+    checkNear(lastPeak, 0.235373f, 1e-4f, "1x identity peak");
+    checkNear(lastRms, 0.153163f, 1e-4f, "1x identity RMS");
+    checkNear(lastSample, -0.11942f, 1e-4f, "1x identity sample[100]");
+    std::cout << "  [OK] 1x output identity (pre-split constants, tol 1e-4)\n";
+}
+
 } // namespace
 
 int main()
@@ -766,6 +951,10 @@ int main()
     testDcBlocker();
     testAutoGainPreservedReset();
     testCoeffAndSmootherConvergence();
+    testCeilingAfterOutputTrim();
+    testSubWarmOff();
+    testHardShapers();
+    testOneXOutputIdentity();
     std::cout << "All BlastEngineTest checks PASSED.\n";
     return 0;
 }

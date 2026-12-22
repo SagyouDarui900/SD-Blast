@@ -98,14 +98,21 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
     comboCharacter.addItem("Punch", 2);
     comboCharacter.addItem("Bright", 3);
     comboCharacter.addItem("Hard", 4);
+    comboCharacter.addItem("Bitcrush", 5);
+    comboCharacter.addItem("Rectify", 6);
+    comboCharacter.addItem("Wavefold", 7);
     addAndMakeVisible(comboCharacter);
     comboOversampling.addItem("OS 1x", 1);
     comboOversampling.addItem("OS 2x", 2);
     comboOversampling.addItem("OS 4x", 3);
+    comboOversampling.addItem("OS 8x", 4);
     addAndMakeVisible(comboOversampling);
     comboSafety.addItem("Ceil Off", 1);
     comboSafety.addItem("Ceil -0.2", 2);
     addAndMakeVisible(comboSafety);
+    comboSubWarm.addItem("SubW Off", 1);
+    comboSubWarm.addItem("SubW 50%", 2);
+    addAndMakeVisible(comboSubWarm);
     btnSubProtect.setClickingTogglesState(true);
     addAndMakeVisible(btnSubProtect);
     btnLowMono.setClickingTogglesState(true);
@@ -198,6 +205,8 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
         apvts, SDBlastAudioProcessor::paramOversampling, comboOversampling);
     attachSafety = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
         apvts, SDBlastAudioProcessor::paramSafetyCeiling, comboSafety);
+    attachSubWarm = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
+        apvts, SDBlastAudioProcessor::paramSubWarm, comboSubWarm);
     attachSubProtect = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
         apvts, SDBlastAudioProcessor::paramSubProtect, btnSubProtect);
     attachLowMono = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
@@ -376,7 +385,7 @@ void SDBlastAudioProcessorEditor::applyColours()
     }
 
     sendLookAndFeelChange();
-    for (auto* box : { &comboPreset, &comboCharacter, &comboOversampling, &comboSafety })
+    for (auto* box : { &comboPreset, &comboCharacter, &comboOversampling, &comboSafety, &comboSubWarm })
     {
         box->setColour(juce::ComboBox::textColourId, pal.textMain);
         box->setColour(juce::ComboBox::backgroundColourId, pal.baseBg);
@@ -749,7 +758,7 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
 
     // Sidebar readouts: MACRO & CHARACTER (label mono 10.5 px,
     // value Audiowide 18 px, same hierarchy as SD-EQ).
-    static const char* kCharacterNames[4] = { "Warm", "Punch", "Bright", "Hard" };
+    static const char* kCharacterNames[7] = { "Warm", "Punch", "Bright", "Hard", "Bitcrush", "Rectify", "Wavefold" };
     g.setColour(pal.textMain);
     g.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.5f, 10.5f * scale)));
     g.drawText("MACRO", juce::Rectangle<float>(12.0f * scaleX, 82.0f * scaleY, sidebarW - 24.0f * scaleX, 15.0f * scaleY),
@@ -766,7 +775,7 @@ void SDBlastAudioProcessorEditor::paint(juce::Graphics& g)
                juce::Justification::centredLeft, false);
 
     g.setFont(lookAndFeel.displayFontPhysical(juce::jmax(10.5f, 18.0f * scale)));
-    g.drawFittedText(juce::String(kCharacterNames[juce::jlimit(0, 3, lastCharacterIdx)]),
+    g.drawFittedText(juce::String(kCharacterNames[juce::jlimit(0, 6, lastCharacterIdx)]),
                      juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(151.0f * scaleY),
                                           juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(27.0f * scaleY)),
                      juce::Justification::centredLeft, 1, 0.80f);
@@ -930,20 +939,21 @@ void SDBlastAudioProcessorEditor::resized()
         comboPreset.setBounds(presetX, stripY, presetW, stripH);
     }
 
-    // Option row: Character / OS / Ceil / SUB / MONO / THICK / AG (with
-    // side margins). Widths are weighted by label length so the Ceil
+    // Option row: Character / OS / Ceil / SUB / MONO / THICK / AG / SubW
+    // (with side margins). Widths are weighted by label length so the Ceil
     // combo shows "Ceil -0.2" in full (equal 74 px cells truncated it
-    // to "Ceil -..."). Base widths sum to 520 px at scale 1.
+    // to "Ceil -..."). Base widths sum to 516 px at scale 1 (8 controls,
+    // 7 gaps of 4 px: 516 + 28 = 544 px available).
     const int optY   = visH + juce::roundToInt(6.0f * scaleY);
     const int optH   = juce::roundToInt(24.0f * scaleY);
     const int optPad = juce::roundToInt(6.0f * scaleX);
     const int optX   = sidebarW + optPad;
     const int optGap = juce::roundToInt(4.0f * scaleX);
-    const float optWeights[7] = { 84.0f, 72.0f, 108.0f, 56.0f, 64.0f, 72.0f, 64.0f };
-    juce::Component* optComps[7] = { &comboCharacter, &comboOversampling, &comboSafety,
-                                     &btnSubProtect, &btnLowMono, &btnThick, &btnAutoGain };
+    const float optWeights[8] = { 68.0f, 56.0f, 96.0f, 44.0f, 52.0f, 60.0f, 44.0f, 96.0f };
+    juce::Component* optComps[8] = { &comboCharacter, &comboOversampling, &comboSafety,
+                                     &btnSubProtect, &btnLowMono, &btnThick, &btnAutoGain, &comboSubWarm };
     int optCursor = optX;
-    for (int i = 0; i < 7; ++i)
+    for (int i = 0; i < 8; ++i)
     {
         const int w = juce::roundToInt(optWeights[i] * scaleX);
         optComps[i]->setBounds(optCursor, optY, w, optH);

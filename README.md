@@ -7,31 +7,32 @@
 - **フォーマット**: VST3 (64-bit)
 - **対応 OS**: Windows 10 / Windows 11 (x64)
 - **フレームワーク**: JUCE 8 (C++20)
-- **バージョン**: 0.1.10
+- **バージョン**: 0.2.0
 - **ライセンス**: GNU General Public License v3.0 (GPLv3)
 
 ## 主な機能
 
-- **4 種類のキャラクターと Macro 連動**
-  - `Warm` / `Punch` / `Bright` / `Hard` のキャラクターを選択して `MACRO` ノブを操作すると、`WARM`・`HARD`・`COMP` の各パラメータがキャラクターごとの目標値へ向かって連動します。
+- **7 種類のキャラクターと Macro 連動**
+  - `Warm` / `Punch` / `Bright` / `Hard` / `Bitcrush` / `Rectify` / `Wavefold` のキャラクターを選択して `MACRO` ノブを操作すると、`WARM`・`HARD`・`COMP` の各パラメータがキャラクターごとの目標値へ向かって連動します。
   - 個別ノブを直接操作すると該当項目のみ連動が解除され、`MACRO` または `CHARACTER` を再操作すると再び連動します。
+  - `Bitcrush` はビット深度をドライブで下げる量子化歪み、`Rectify` は全波整流、`Wavefold` は三角波フォールドです。3 種の Macro 目標値は暫定のため、聴感での確認が必要です。
 - **並列 2 系統の歪み処理**
   - 非対称 tanh サチュレーション（`WARM`）と、ドライブ連動ゲイン付きの非対称ハードクリップ（`HARD`）を並列で混合します。
   - 合算ドライブ量が `100%` 以下の範囲ではドライ信号と加算的にブレンドされ、`100%` を超える場合は比率で正規化されます。
 - **Sub Protect と Low Mono**
-  - `SUB` を有効にすると、`SUB BYPASS`（`40〜200 Hz`）以下の帯域を Linkwitz-Riley 2 次クロスオーバーで分割し、`HARD` クリップ・LPF・コンプレッサーをバイパスします（`WARM` が `0%` より大きい場合、低域側には `50%` のサチュレーションを適用します）。
+  - `SUB` を有効にすると、`SUB BYPASS`（`40〜200 Hz`）以下の帯域を Linkwitz-Riley 2 次クロスオーバーで分割し、`HARD` クリップ・LPF・コンプレッサーをバイパスします。低域側の `WARM` サチュレーション量は `SubW` で `Off` / `50%` を切り替えます（`WARM` が `0%` より大きい場合のみ有効、初期値 `50%`）。
   - `MONO` を有効にすると `140 Hz` 以下の低域をモノラル化します。
 - **Auto-Gain と Safety Ceiling**
   - `AG`（Auto-Gain）は入力とリミッター後出力の RMS 差（`400 ms` 窓、`100 ms` 平滑化、変化速度上限 `12 dB/秒`）を `±12 dB` の範囲で補正します。
-  - `Ceil -0.2` は Wet 経路の出力ピークを `-0.2 dBFS` に制限します。
-- **オーバーサンプリングと位相整合ミックス**
-  - Wet 経路に `1x / 2x / 4x`（初期値 `2x`）のオーバーサンプリングを適用します。
-  - Dry 経路は整数レイテンシ（`1x`: 0 サンプル、`2x`: 4 サンプル、`4x`: 6 サンプル）分だけ遅延線を通して基本レートで混合するため、中間 Mix 値および Mix `0%` で位相ずれが発生しません。
+  - `Ceil -0.2` は最終段の出力ピークを `-0.2 dBFS` に制限します。`Output` トリムの後段にあるため、`Output +12 dB` と組み合わせても出力は `-0.2 dBFS` を超えません。
+- **オーバーサンプリングと Dry 遅延整合**
+  - 歪み・LPF 段に `1x / 2x / 4x / 8x`（初期値 `2x`）のオーバーサンプリングを適用します。コンプレッサー／リミッターは基本レートで動作します。
+  - Dry 経路は Wet の整数レイテンシ（`1x`: 0 サンプル、`2x`: 4 サンプル、`4x`: 6 サンプル、`8x`: 6 サンプル）分だけ遅延線を通して基本レートで混合するため、Mix `0%` では入力と出力がサンプル単位で一致します。なお歪み・LPF 段のフィルタは最小位相 IIR で、周波数ごとの位相応答は平坦ではありません。時間整合（レイテンシ）と位相応答は別の性質です。
 - **ビジュアライザと固定 Light / Orange パレット**
   - 入出力トランスファー曲線（`SHAPER`）、周波数応答曲線（`TONE / LPF`）、および `IN` / `OUT` / `GR` メーターを表示します。
   - 描画パスはパラメータ変更時にのみ再生成し、無音かつパラメータ無変化の状態では再描画を行いません。配色は Light / Orange 固定パレットで、テーマ切替はありません。組み込みフォントは `Audiowide` と `Share Tech Mono` です。
 - **A/B スロット比較**
-  - ビジュアライザ上部の `A` / `B` ボタンで、2 つの設定スナップショットを切り替えて比較します。スナップショットはエディタを開いた時点のパラメータ状態から作られ、切り替えはホストへのオートメーション通知を行いません。
+  - ビジュアライザ上部の `A` / `B` ボタンで、2 つの設定スナップショットを切り替えて比較します。スナップショットはエディタを開いた時点のパラメータ状態から作られ、切り替えはホストへのオートメーション通知を行いません。A/B スロットと選択中のスロットはプロジェクト保存データに含まれ、再読み込み後も保持されます。
 
 ## 用語説明
 
@@ -66,21 +67,22 @@
 
 | パラメータ ID | 表示名 | 範囲 / 選択肢 | 初期値 | 説明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `character` | Character | `Warm` / `Punch` / `Bright` / `Hard` | `Warm` | Macro 目標値、トーンシェルフ、コンプおよび歪み特性の切り替え |
+| `character` | Character | `Warm` / `Punch` / `Bright` / `Hard` / `Bitcrush` / `Rectify` / `Wavefold` | `Warm` | Macro 目標値、トーンシェルフ、コンプおよび歪み特性の切り替え |
 | `macro` | Macro | `0.0 〜 100.0 %` | `30.0 %` | 連動中の `WARM`・`HARD`・`COMP` およびプリドライブの制御 |
 | `input_drive` | Input Drive | `-24.0 〜 +24.0 dB` | `0.0 dB` | Wet 経路の入力ゲイン |
 | `warm_drive` | Warm | `0.0 〜 100.0 %` | `25.0 %` | ソフトサチュレーション量 |
-| `hard_drive` | Hard | `0.0 〜 100.0 %` | `0.0 %` | 非対称ハードクリッピング量 |
+| `hard_drive` | Hard | `0.0 〜 100.0 %` | `0.0 %` | 非対称ハードクリッピング量（`Bitcrush` / `Rectify` / `Wavefold` では各歪み量） |
 | `lpf_cutoff` | LPF Cutoff | `20 Hz 〜 20 kHz` | `20 kHz` | ローパスフィルタの遮断周波数 |
 | `lpf_res` | LPF Res | `0.0 〜 100.0 %` | `0.0 %` | ローパスフィルタのレゾナンス（Q 値） |
 | `comp_amount` | Comp | `0.0 〜 100.0 %` | `25.0 %` | レシオ・スレッショルド・アタックを一括制御するコンプレッサー量 |
 | `thick` | Thick | `Off` / `On` | `Off` | コンプのレシオ 1.5 倍、スレッショルド -6 dB、リリース 250 ms 化、および飽和処理の追加 |
 | `sub_protect` | Sub Protect | `Off` / `On` | `On` | `Sub Bypass` 以下の帯域を歪み・LPF・コンプからバイパス |
 | `sub_bypass` | Sub Bypass | `40 〜 200 Hz` | `90 Hz` | `Sub Protect` の分割周波数 |
+| `sub_warm` | Sub Warm | `Off` / `50%` | `50%` | 保護した低域への `WARM` サチュレーション量（`0%` で低域は素通し）。プリセットでは変更されません |
 | `low_mono` | Low Mono | `Off` / `On` | `Off` | 140 Hz 以下のモノラル化 |
-| `oversampling` | Oversampling | `1x` / `2x` / `4x` | `2x` | Wet 経路のオーバーサンプリング倍率 |
+| `oversampling` | Oversampling | `1x` / `2x` / `4x` / `8x` | `2x` | 歪み・LPF 段のオーバーサンプリング倍率 |
 | `auto_gain` | Auto-Gain | `Off` / `On` | `On` | 入出力 RMS 差に基づく自動ゲイン補正（`±12 dB`） |
-| `safety_ceiling` | Safety Ceiling | `Off` / `-0.2 dB` | `-0.2 dB` | Wet 出力のピーク上限設定 |
+| `safety_ceiling` | Safety Ceiling | `Off` / `-0.2 dB` | `-0.2 dB` | 最終出力（`Output` トリム後）のピーク上限設定 |
 | `mix` | Mix | `0.0 〜 100.0 %` | `100.0 %` | Dry 信号と Wet 信号の混合比率 |
 | `output` | Output | `-24.0 〜 +12.0 dB` | `0.0 dB` | 最終出力トリム |
 | `bypass` | Bypass | `Off` / `On` | `Off` | レイテンシ補償を維持したバイパス |
@@ -108,7 +110,7 @@
 
 #### インストーラー版（推奨）
 
-1. GitHub の Releases ページから `SD-Blast-v0.1.10-win64-setup.exe` をダウンロードして実行します。
+1. GitHub の Releases ページから `SD-Blast-v0.2.0-win64-setup.exe` をダウンロードして実行します。
 2. インストーラーが `SD-Blast.vst3` を次のディレクトリに配置します。
    ```text
    C:\Program Files\Common Files\VST3\SD-Audio\SD-Blast.vst3
@@ -118,7 +120,7 @@
 
 #### ZIP 版（手動配置）
 
-1. GitHub の Releases ページから `SD-Blast-v0.1.10-win64-vst3.zip` をダウンロードします。
+1. GitHub の Releases ページから `SD-Blast-v0.2.0-win64-vst3.zip` をダウンロードします。
 2. zip を展開し、`SD-Blast.vst3` フォルダを次のディレクトリに配置します。
    ```text
    C:\Program Files\Common Files\VST3\SD-Blast.vst3
@@ -150,8 +152,8 @@ cmake --build build -j4
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-- `BlastEngineTest`: DSP コア単体テスト（JUCE 非依存、16 項目）
-- `ProcessorTest`: プロセッサおよびエディタ統合テスト（17 項目）
+- `BlastEngineTest`: DSP コア単体テスト（JUCE 非依存、20 項目）
+- `ProcessorTest`: プロセッサおよびエディタ統合テスト（21 項目）
 
 ## 仕様上の補足
 
@@ -161,7 +163,7 @@ ctest --test-dir build -C Release --output-on-failure
 SD-Blast/
 ├── .github/
 │   └── workflows/
-│       └── build.yml        # Windows ビルド・テスト・Release 添付
+│       └── build.yml        # Windows / Linux ビルド・テスト、ASan・UBSan、pluginval、Release 添付
 ├── CMakeLists.txt
 ├── installer/
 │   └── SD-Blast.iss         # Windows インストーラー (Inno Setup)
@@ -184,6 +186,8 @@ SD-Blast/
 
 ## 注意事項
 
+- v0.2.0 で Safety Ceiling が `Output` トリムの後段へ移動しました。既存のプロジェクトで `Output` が 0 より大きく、かつ Ceiling が有効なものは、出力の頭が小さくなります。
+- v0.2.0 でオーバーサンプリングの適用範囲を分離しました（歪み・LPF 段だけが OS レート）。2x ではピークが約 −4.9%、4x では約 −7.6% 変わります。
 - 本プラグインは生成 AI のサポートを受けて作成されました。個別の環境依存の不具合や機能追加要望には対応できない場合があります。不具合修正等のプルリクエストは受け付けています。
 - 本ソフトウェアの使用によって生じた損害や障害について、作成者は責任を負いません。
 
@@ -191,4 +195,4 @@ SD-Blast/
 
 - **本体ソースコード**: [GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.html)（Copyright (c) 2026 🈂️行、`LICENSE` を参照）
 - **組み込みフォント** (`Audiowide`, `Share Tech Mono`): SIL Open Font License 1.1（`Resources/Fonts/Audiowide-OFL.txt`, `Resources/Fonts/ShareTechMono-OFL.txt`）
-- **JUCE 8**: [JUCE ライセンス条項](https://juce.com/juce-8-licence/)に準拠します。
+- **JUCE 8**: [JUCE ライセンス条項](https://juce.com/juce-8-licence/)に準拠します。JUCE 8 は AGPLv3 または商用ライセンスで提供されており、JUCE 8 をリンクした本プラグインのバイナリ（VST3）には AGPLv3 の条件が適用されます。バイナリの再配布時は AGPLv3 の条件（対応するソースコードの提供を含む）を満たす必要があります。なお、この記載はライセンス条文の整理であり、法的助言ではありません。

@@ -177,6 +177,7 @@ private:
     juce::ComboBox comboCharacter;
     juce::ComboBox comboOversampling;
     juce::ComboBox comboSafety;
+    juce::ComboBox comboSubWarm;
     juce::TextButton btnSubProtect { "SUB" };
     juce::TextButton btnLowMono { "MONO" };
     juce::TextButton btnThick { "THICK" };
@@ -200,6 +201,7 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> attachCharacter;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> attachOversampling;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> attachSafety;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> attachSubWarm;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachSubProtect;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachLowMono;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachThick;

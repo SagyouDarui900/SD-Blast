@@ -1,3 +1,13 @@
+SD-Blast license notice (this header is not part of the GPLv3 text below;
+the GPLv3 text itself is unchanged):
+- The SD-Blast source code is licensed under the GNU General Public
+  License v3.0 (Copyright (c) 2026 🈂️行).
+- The plugin links JUCE 8, which is provided under AGPLv3 or a
+  commercial license; the AGPLv3 conditions apply to binaries of this
+  plugin (VST3) linked with JUCE 8. See the License section of
+  README.md / README.en.md. This note is an organization of the
+  license wording, not legal advice.
+
                     GNU GENERAL PUBLIC LICENSE
                        Version 3, 29 June 2007
 
