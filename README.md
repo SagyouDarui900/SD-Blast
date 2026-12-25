@@ -7,7 +7,7 @@
 - **フォーマット**: VST3 (64-bit)
 - **対応 OS**: Windows 10 / Windows 11 (x64)
 - **フレームワーク**: JUCE 8 (C++20)
-- **バージョン**: 0.2.0
+- **バージョン**: 0.2.1
 - **ライセンス**: GNU General Public License v3.0 (GPLv3)
 
 ## 主な機能
@@ -32,7 +32,7 @@
   - 入出力トランスファー曲線（`SHAPER`）、周波数応答曲線（`TONE / LPF`）、および `IN` / `OUT` / `GR` メーターを表示します。
   - 描画パスはパラメータ変更時にのみ再生成し、無音かつパラメータ無変化の状態では再描画を行いません。配色は Light / Orange 固定パレットで、テーマ切替はありません。組み込みフォントは `Audiowide` と `Share Tech Mono` です。
 - **A/B スロット比較**
-  - ビジュアライザ上部の `A` / `B` ボタンで、2 つの設定スナップショットを切り替えて比較します。スナップショットはエディタを開いた時点のパラメータ状態から作られ、切り替えはホストへのオートメーション通知を行いません。A/B スロットと選択中のスロットはプロジェクト保存データに含まれ、再読み込み後も保持されます。
+  - ビジュアライザ上部の `A` / `B` ボタンで、2 つの設定スナップショットを切り替えて比較します。スナップショットはプロセッサ側で保持され、切り替えはホストへのオートメーション通知を行いません。A/B スロットと選択中のスロットはプロジェクト保存データに含まれ、再読み込み後も保持されます。
 
 ## 用語説明
 
@@ -54,7 +54,7 @@
 | 操作 | 動作 |
 | :--- | :--- |
 | ドラッグ・マウスホイール | パラメータ値の変更 |
-| `Shift` + ドラッグ | パラメータ値の微調整（感度 0.15 倍） |
+| `Shift` + ドラッグ | パラメータ値の微調整（感度 0.133 倍、フルレンジ 1800 px） |
 | ダブルクリック | パラメータを初期値へ戻す |
 | `Alt` + クリック / `Shift` + ダブルクリック | 数値のキーボード入力 |
 | `A` / `B` ボタン | 2 つの設定スナップショットを切り替えて比較（ホストへのオートメーション通知なし） |
@@ -110,7 +110,7 @@
 
 #### インストーラー版（推奨）
 
-1. GitHub の Releases ページから `SD-Blast-v0.2.0-win64-setup.exe` をダウンロードして実行します。
+1. GitHub の Releases ページから `SD-Blast-v0.2.1-win64-setup.exe` をダウンロードして実行します。
 2. インストーラーが `SD-Blast.vst3` を次のディレクトリに配置します。
    ```text
    C:\Program Files\Common Files\VST3\SD-Audio\SD-Blast.vst3
@@ -120,7 +120,7 @@
 
 #### ZIP 版（手動配置）
 
-1. GitHub の Releases ページから `SD-Blast-v0.2.0-win64-vst3.zip` をダウンロードします。
+1. GitHub の Releases ページから `SD-Blast-v0.2.1-win64-vst3.zip` をダウンロードします。
 2. zip を展開し、`SD-Blast.vst3` フォルダを次のディレクトリに配置します。
    ```text
    C:\Program Files\Common Files\VST3\SD-Blast.vst3
@@ -176,9 +176,11 @@ SD-Blast/
 │   ├── BlastEngine.h        # DSP コア
 │   ├── PluginEditor.*       # GUI エディタ
 │   ├── PluginProcessor.*    # オーディオプロセッサ・APVTS
+│   ├── StrictParse.h        # ロケール非依存の厳密な数値パース
 │   └── ui/
 │       ├── BlastVisualizer.h
-│       └── RetroLookAndFeel.h
+│       ├── RetroLookAndFeel.h
+│       └── SDCommonUI.h
 └── Tests/
     ├── BlastEngineTest.cpp
     └── ProcessorTest.cpp

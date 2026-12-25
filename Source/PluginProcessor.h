@@ -106,7 +106,7 @@ public:
     // from the restored parameters and slot B never-stored.
     void storeAbSlot(int slot);
     void recallAbSlot(int slot);
-    int getAbActiveSlot() const noexcept { return abActiveSlot; }
+    int getAbActiveSlot() const noexcept { return abActiveSlot.load(std::memory_order_relaxed); }
     bool hasAbSlot(int slot) const noexcept;
     float getEffectiveWarm() const noexcept { return effectiveWarm.load(std::memory_order_relaxed); }
     float getEffectiveHard() const noexcept { return effectiveHard.load(std::memory_order_relaxed); }
@@ -167,6 +167,8 @@ private:
     // and the latency-aligned dry path identical for host bypass
     // and the plugin's own Bypass button.
     void processCommon(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi, bool forceBypass);
+    void sanitizeSlotStateTree(juce::ValueTree& tree) const;
+
     // Writes the input into the dry delay ring and replaces the
     // buffer with the latency-delayed dry signal (settled bypass).
     void outputLatencyAlignedDry(juce::AudioBuffer<float>& buffer, int numSamples);
@@ -258,9 +260,10 @@ private:
     // APVTS listener ignores changes then.
     std::atomic<int> suppressLinkWatch { 0 };
 
+    mutable juce::CriticalSection abLock;
     juce::ValueTree abSlotA;
     juce::ValueTree abSlotB;
-    int abActiveSlot = 0;
+    std::atomic<int> abActiveSlot { 0 };
 
     std::atomic<bool> linkWarm { false };
     std::atomic<bool> linkHard { false };

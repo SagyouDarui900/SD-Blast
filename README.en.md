@@ -7,7 +7,7 @@ A 64-bit VST3 effect plugin with saturation, hard clipping, a resonant low-pass 
 - **Format**: VST3 (64-bit)
 - **Supported OS**: Windows 10 / Windows 11 (x64)
 - **Framework**: JUCE 8 (C++20)
-- **Version**: 0.2.0
+- **Version**: 0.2.1
 - **License**: GNU General Public License v3.0 (GPLv3)
 
 ## Features
@@ -32,7 +32,7 @@ A 64-bit VST3 effect plugin with saturation, hard clipping, a resonant low-pass 
   - It shows the input/output transfer curve (`SHAPER`), the frequency response curve (`TONE / LPF`), and the `IN` / `OUT` / `GR` meters.
   - Draw paths are regenerated only when a parameter changes, and no redraw occurs while silent with no parameter change. The palette is the fixed Light / Orange palette, with no theme switching. The embedded fonts are `Audiowide` and `Share Tech Mono`.
 - **A/B slot comparison**
-  - The `A` / `B` buttons above the visualizer switch between two setting snapshots for comparison. The snapshots are made from the parameter state at the time the editor is opened, and switching sends no automation notification to the host. The A/B slots and the selected slot are included in the saved project data and kept after reload.
+  - The `A` / `B` buttons above the visualizer switch between two setting snapshots for comparison. The snapshots are held by the processor, and switching sends no automation notification to the host. The A/B slots and the selected slot are included in the saved project data and kept after reload.
 
 ## Glossary
 
@@ -54,7 +54,7 @@ A 64-bit VST3 effect plugin with saturation, hard clipping, a resonant low-pass 
 | Operation | Action |
 | :--- | :--- |
 | Drag / mouse wheel | Change a parameter value |
-| `Shift` + drag | Fine parameter adjustment (0.15x sensitivity) |
+| `Shift` + drag | Fine parameter adjustment (0.133x sensitivity, 1800 px full sweep) |
 | Double-click | Return a parameter to its default value |
 | `Alt` + click / `Shift` + double-click | Keyboard entry of a numeric value |
 | `A` / `B` buttons | Switch between two setting snapshots for comparison (no automation notification to the host) |
@@ -110,7 +110,7 @@ All parameters support DAW automation and project saving.
 
 #### Installer (recommended)
 
-1. Download `SD-Blast-v0.2.0-win64-setup.exe` from the Releases page on GitHub and run it.
+1. Download `SD-Blast-v0.2.1-win64-setup.exe` from the Releases page on GitHub and run it.
 2. The installer places `SD-Blast.vst3` in the following directory.
    ```text
    C:\Program Files\Common Files\VST3\SD-Audio\SD-Blast.vst3
@@ -120,7 +120,7 @@ All parameters support DAW automation and project saving.
 
 #### ZIP (manual placement)
 
-1. Download `SD-Blast-v0.2.0-win64-vst3.zip` from the Releases page on GitHub.
+1. Download `SD-Blast-v0.2.1-win64-vst3.zip` from the Releases page on GitHub.
 2. Extract the zip and place the `SD-Blast.vst3` folder in the following directory.
    ```text
    C:\Program Files\Common Files\VST3\SD-Blast.vst3
@@ -176,9 +176,11 @@ SD-Blast/
 │   ├── BlastEngine.h        # DSP core
 │   ├── PluginEditor.*       # GUI editor
 │   ├── PluginProcessor.*    # Audio processor and APVTS
+│   ├── StrictParse.h        # Strict locale-independent numeric parsing
 │   └── ui/
 │       ├── BlastVisualizer.h
-│       └── RetroLookAndFeel.h
+│       ├── RetroLookAndFeel.h
+│       └── SDCommonUI.h
 └── Tests/
     ├── BlastEngineTest.cpp
     └── ProcessorTest.cpp

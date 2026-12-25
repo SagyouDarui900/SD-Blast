@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SD-Blast VERSION 0.2.0 LANGUAGES C CXX)
+project(SD-Blast VERSION 0.2.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,7 +21,7 @@ juce_add_plugin(SD-Blast
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS TRUE
-    COPY_PLUGIN_AFTER_BUILD TRUE
+    COPY_PLUGIN_AFTER_BUILD FALSE
     PLUGIN_MANUFACTURER_CODE SgDr
     PLUGIN_CODE SdBl
     FORMATS VST3
@@ -40,6 +40,7 @@ target_sources(SD-Blast PRIVATE
     Source/PluginEditor.h
     Source/PluginEditor.cpp
     Source/BlastEngine.h
+    Source/StrictParse.h
     Source/ui/SDCommonUI.h
     Source/ui/RetroLookAndFeel.h
     Source/ui/BlastVisualizer.h
@@ -49,7 +50,6 @@ target_compile_definitions(SD-Blast PRIVATE
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
-    JUCE_DISPLAY_SPLASH_SCREEN=0
 )
 
 if (MSVC)
@@ -104,7 +104,6 @@ target_compile_definitions(ProcessorTest PRIVATE
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
-    JUCE_DISPLAY_SPLASH_SCREEN=0
     JucePlugin_Name="SD-Blast"
 )
 

@@ -36,7 +36,6 @@ public:
     {
         if (e.mods.isAltDown())
         {
-            if (onEditStart) onEditStart();
             showTextBox();
             return;
         }
@@ -87,7 +86,8 @@ public:
 
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
     {
-        if (onEditStart) onEditStart();
+        if (wheel.deltaX != 0.0f || wheel.deltaY != 0.0f)
+            if (onEditStart) onEditStart();
         if (e.mods.isShiftDown())
         {
             juce::MouseWheelDetails fineWheel = wheel;
@@ -103,7 +103,6 @@ public:
     {
         if (e.mods.isShiftDown())
         {
-            if (onEditStart) onEditStart();
             showTextBox();
             return;
         }
@@ -115,7 +114,12 @@ public:
     void mouseUp(const juce::MouseEvent& e) override
     {
         if (e.mods.isPopupMenu())
+        {
+            // Ensure JUCE closes any active drag/change gesture even if a
+            // popup button is released during a left drag.
+            juce::Slider::mouseUp(e);
             return;
+        }
 
         if (wasCtrlReset)
         {
@@ -165,6 +169,7 @@ private:
     SDBlastAudioProcessor& audioProcessor;
     sdblast::RetroLookAndFeel lookAndFeel;
     sdblast::BlastVisualizer visualizer;
+    juce::TooltipWindow tooltipWindow { this, 500 };
 
     // Top strip (over the visualizer, right side): preset / A / B / RND / BYPASS
     juce::ComboBox comboPreset;

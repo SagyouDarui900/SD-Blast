@@ -130,15 +130,16 @@ public:
         // angle; for OUTPUT (bipolarCenter 24/36 = 0.667) the tick
         // lands between dot 5 and dot 6 of the 9-dot grid, on the
         // 0 dB angle (priority 16, header side).
+        const bool bypassDim = static_cast<bool>(s.getProperties().getWithDefault("bypassDim", false));
         const float renderScale = juce::Component::getApproximateScaleFactorForComponent(&s);
         sd::ui::drawKnob(g, juce::Rectangle<float>(static_cast<float>(x), static_cast<float>(y),
                                                    static_cast<float>(w), static_cast<float>(h)),
                          sliderPos, s.isMouseOverOrDragging(), s.isMouseButtonDown(),
-                         s.isEnabled(), bipolar, center, renderScale);
+                         s.isEnabled() && !bypassDim, bipolar, center, renderScale);
     }
 
     void drawButtonBackground(juce::Graphics& g, juce::Button& b, const juce::Colour&,
-                              bool, bool) override
+                              bool isHighlighted, bool isDown) override
     {
         const auto& p = palette();
         auto bounds = b.getLocalBounds().toFloat().reduced(0.8f);
@@ -156,12 +157,27 @@ public:
         const bool singleAction = static_cast<bool>(b.getProperties().getWithDefault("singleAction", false));
         const juce::Colour accent = isDark ? p.textMain : p.mainAccent;
         const juce::Colour border = b.isEnabled() ? accent : p.borderLine;
+        const bool activeFill = (on && !singleAction);
 
-        g.setColour(on && !singleAction ? border : p.baseBg);
+        juce::Colour fill = p.baseBg;
+        if (activeFill)
+            fill = border;
+        else if (isDown && b.isEnabled())
+            fill = isDark ? p.borderLine : p.subDecor;
+        else if (isHighlighted && b.isEnabled())
+            fill = isDark ? p.borderLine : p.baseBg;
+
+        g.setColour(fill);
         g.fillRoundedRectangle(bounds, rad);
-        if (!on || singleAction)
+        if (!activeFill)
         {
+            const float fw = (isHighlighted && b.isEnabled() ? 2.0f : sd::ui::kFrameLine) * uiScale;
             g.setColour(border);
+            g.drawRoundedRectangle(bounds, rad, fw);
+        }
+        else if ((isHighlighted || isDown) && b.isEnabled())
+        {
+            g.setColour(isDark ? p.mainAccent : p.textMain);
             g.drawRoundedRectangle(bounds, rad, sd::ui::kFrameLine * uiScale);
         }
         if (singleAction)
@@ -203,22 +219,24 @@ public:
                          juce::Justification::centred, 1, 0.65f);
     }
 
-    void drawComboBox(juce::Graphics& g, int w, int h, bool, int, int, int, int, juce::ComboBox&) override
+    void drawComboBox(juce::Graphics& g, int w, int h, bool isButtonDown, int, int, int, int, juce::ComboBox& box) override
     {
         const auto& p = palette();
         auto bounds = juce::Rectangle<float>(0.8f, 0.8f, w - 1.6f, h - 1.6f);
         const float rad = std::min(5.0f * uiScale, h * 0.28f);
-        g.setColour(p.baseBg);
+        const bool hover = box.isMouseOver(true);
+        g.setColour(isButtonDown && box.isEnabled() ? p.subDecor : p.baseBg);
         g.fillRoundedRectangle(bounds, rad);
-        g.setColour(p.textMain);
-        // Same kFrameLine border as the buttons (h * 0.08 was 2.0 px
-        // at h = 25 and looked heavier than the button borders).
-        g.drawRoundedRectangle(bounds, rad, sd::ui::kFrameLine * uiScale);
+        g.setColour(!box.isEnabled() ? p.borderLine
+                    : (hover || isButtonDown) ? p.mainAccent : p.textMain);
+        const float fw = ((hover || isButtonDown) && box.isEnabled() ? 1.8f : sd::ui::kFrameLine) * uiScale;
+        g.drawRoundedRectangle(bounds, rad, fw);
 
         juce::Path arrow;
         const float ax = w - h * 0.625f, ay = h * 0.5f;
         const float ahw = h * 0.19f;
         arrow.addTriangle(ax - ahw, ay - h * 0.125f, ax + ahw, ay - h * 0.125f, ax, ay + h * 0.156f);
+        g.setColour(box.isEnabled() ? p.textMain : p.textDisabled);
         g.fillPath(arrow);
     }
 

@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "StrictParse.h"
 #include <cmath>
 
 const juce::String SDBlastAudioProcessor::paramCharacter     = "character";
@@ -107,6 +108,7 @@ SDBlastAudioProcessor::~SDBlastAudioProcessor()
     apvts.removeParameterListener(paramInputDrive, this);
     apvts.removeParameterListener(paramSubProtect, this);
     apvts.removeParameterListener(paramSubBypass, this);
+    apvts.removeParameterListener(paramSubWarm, this);
     apvts.removeParameterListener(paramLowMono, this);
     apvts.removeParameterListener(paramWarmDrive, this);
     apvts.removeParameterListener(paramHardDrive, this);
@@ -228,19 +230,25 @@ void SDBlastAudioProcessor::writeLinkedParameterValue(const juce::String& paramI
 
 void SDBlastAudioProcessor::storeAbSlot(int slot)
 {
+    const int s = juce::jlimit(0, 1, slot);
     auto state = apvts.copyState();
     state.setProperty("linkWarm", isWarmLinked(), nullptr);
     state.setProperty("linkHard", isHardLinked(), nullptr);
     state.setProperty("linkComp", isCompLinked(), nullptr);
-    if (slot == 0)
-        abSlotA = state;
-    else
-        abSlotB = state;
-    abActiveSlot = juce::jlimit(0, 1, slot);
+    state.setProperty("presetIndex", savedPresetIndex.load(std::memory_order_relaxed), nullptr);
+    {
+        const juce::ScopedLock lock(abLock);
+        if (s == 0)
+            abSlotA = state;
+        else
+            abSlotB = state;
+        abActiveSlot.store(s, std::memory_order_relaxed);
+    }
 }
 
 bool SDBlastAudioProcessor::hasAbSlot(int slot) const noexcept
 {
+    const juce::ScopedLock lock(abLock);
     const auto& tree = (slot == 0) ? abSlotA : abSlotB;
     return tree.isValid() && tree.hasType(apvts.state.getType());
 }
@@ -248,7 +256,14 @@ bool SDBlastAudioProcessor::hasAbSlot(int slot) const noexcept
 void SDBlastAudioProcessor::recallAbSlot(int slot)
 {
     const int s = juce::jlimit(0, 1, slot);
-    if (!hasAbSlot(s))
+    juce::ValueTree snapshot;
+    {
+        const juce::ScopedLock lock(abLock);
+        const auto& tree = (s == 0) ? abSlotA : abSlotB;
+        if (tree.isValid() && tree.hasType(apvts.state.getType()))
+            snapshot = tree.createCopy();
+    }
+    if (!snapshot.isValid())
     {
         // First click on a never-stored slot: seed it with the
         // current state and switch to it (SD-Verb behaviour). The
@@ -257,17 +272,94 @@ void SDBlastAudioProcessor::recallAbSlot(int slot)
         storeAbSlot(s);
         return;
     }
-    const auto& tree = (s == 0) ? abSlotA : abSlotB;
-    const bool linkW = static_cast<bool>(tree.getProperty("linkWarm", false));
-    const bool linkH = static_cast<bool>(tree.getProperty("linkHard", false));
-    const bool linkC = static_cast<bool>(tree.getProperty("linkComp", false));
+    const bool linkW = static_cast<bool>(snapshot.getProperty("linkWarm", false));
+    const bool linkH = static_cast<bool>(snapshot.getProperty("linkHard", false));
+    const bool linkC = static_cast<bool>(snapshot.getProperty("linkComp", false));
+    const int presetIdx = snapshot.hasProperty("presetIndex")
+        ? static_cast<int>(snapshot.getProperty("presetIndex"))
+        : -1;
+    // Pass a distinct copy so subsequent edits to apvts.state never
+    // mutate the stored snapshot in place (ValueTree shares references).
     suppressLinkWatch.fetch_add(1, std::memory_order_relaxed);
-    apvts.replaceState(tree);
+    apvts.replaceState(snapshot);
     suppressLinkWatch.fetch_sub(1, std::memory_order_relaxed);
     linkWarm.store(linkW, std::memory_order_relaxed);
     linkHard.store(linkH, std::memory_order_relaxed);
     linkComp.store(linkC, std::memory_order_relaxed);
-    abActiveSlot = s;
+    setSavedPresetIndex(presetIdx);
+    abActiveSlot.store(s, std::memory_order_relaxed);
+}
+
+void SDBlastAudioProcessor::sanitizeSlotStateTree(juce::ValueTree& tree) const
+{
+    if (!tree.isValid())
+        return;
+
+    for (const char* childName : { "ABSlotA", "ABSlotB" })
+    {
+        while (true)
+        {
+            auto child = tree.getChildWithName(childName);
+            if (!child.isValid())
+                break;
+            tree.removeChild(child, nullptr);
+        }
+    }
+    tree.removeProperty("schemaVersion", nullptr);
+    tree.removeProperty("abActiveSlot", nullptr);
+
+    const juce::Identifier paramTag("PARAM");
+    const juce::Identifier idAttr("id");
+    const juce::Identifier valueAttr("value");
+
+    juce::StringArray seenIds;
+    for (int i = tree.getNumChildren() - 1; i >= 0; --i)
+    {
+        auto child = tree.getChild(i);
+        if (!child.hasType(paramTag))
+            continue;
+
+        const juce::String paramId = child.getProperty(idAttr).toString();
+        if (paramId.isEmpty() || seenIds.contains(paramId))
+        {
+            tree.removeChild(i, nullptr);
+            continue;
+        }
+        seenIds.add(paramId);
+
+        auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(apvts.getParameter(paramId));
+        if (ranged == nullptr)
+            continue;
+
+        const auto& range = ranged->getNormalisableRange();
+        const float defPlain = range.convertFrom0to1(ranged->getDefaultValue());
+        const juce::var rawVal = child.getProperty(valueAttr);
+        double parsed = static_cast<double>(defPlain);
+        bool valid = false;
+
+        if (rawVal.isString())
+        {
+            if (auto v = sdblast::tryParseDouble(rawVal.toString().toStdString()))
+            {
+                parsed = *v;
+                valid = true;
+            }
+        }
+        else if (rawVal.isDouble() || rawVal.isInt() || rawVal.isInt64() || rawVal.isBool())
+        {
+            const double v = static_cast<double>(rawVal);
+            if (std::isfinite(v))
+            {
+                parsed = v;
+                valid = true;
+            }
+        }
+
+        const float sanitizedPlain = valid
+            ? range.snapToLegalValue(range.getRange().clipValue(static_cast<float>(parsed)))
+            : defPlain;
+        child.setProperty(valueAttr, static_cast<double>(sanitizedPlain), nullptr);
+    }
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout SDBlastAudioProcessor::createParameterLayout()
@@ -621,12 +713,10 @@ void SDBlastAudioProcessor::processCommon(juce::AudioBuffer<float>& buffer, juce
         auto* data = buffer.getWritePointer(ch);
         for (int i = 0; i < numSamples; ++i)
         {
-            float v = data[i];
-            if (!std::isfinite(v))
-            {
-                v = 0.0f;
-                data[i] = 0.0f;
-            }
+            const float raw = data[i];
+            const float v = sdblast::BlastEngine::sanitizeSample(raw);
+            if (v != raw)
+                data[i] = v;
             inPeak = std::max(inPeak, std::abs(v));
         }
     }
@@ -916,8 +1006,8 @@ void SDBlastAudioProcessor::processCommon(juce::AudioBuffer<float>& buffer, juce
                     wetL = wetL * wetGain + ringL[rp] * dryGain;
                     wetR = wetR * wetGain + ringR[rp] * dryGain;
                 }
-                outL[i] = wetL;
-                outR[i] = wetR;
+                outL[i] = std::isfinite(wetL) ? wetL : 0.0f;
+                outR[i] = std::isfinite(wetR) ? wetR : 0.0f;
                 if (++rp >= bufLen) rp = 0;
             }
         }
@@ -956,17 +1046,26 @@ void SDBlastAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
     // this state is XML, so the slots are stored as child trees
     // named ABSlotA / ABSlotB holding a copy of the slot state).
     state.setProperty("schemaVersion", 2, nullptr);
-    state.setProperty("abActiveSlot", abActiveSlot, nullptr);
-    if (abSlotA.isValid())
+    state.setProperty("abActiveSlot", abActiveSlot.load(std::memory_order_relaxed), nullptr);
+    juce::ValueTree copyA, copyB;
+    {
+        const juce::ScopedLock lock(abLock);
+        const auto stateType = apvts.state.getType();
+        if (abSlotA.isValid() && abSlotA.hasType(stateType))
+            copyA = abSlotA.createCopy();
+        if (abSlotB.isValid() && abSlotB.hasType(stateType))
+            copyB = abSlotB.createCopy();
+    }
+    if (copyA.isValid())
     {
         auto holderA = juce::ValueTree("ABSlotA");
-        holderA.addChild(abSlotA.createCopy(), -1, nullptr);
+        holderA.addChild(copyA, -1, nullptr);
         state.addChild(holderA, -1, nullptr);
     }
-    if (abSlotB.isValid())
+    if (copyB.isValid())
     {
         auto holderB = juce::ValueTree("ABSlotB");
-        holderB.addChild(abSlotB.createCopy(), -1, nullptr);
+        holderB.addChild(copyB, -1, nullptr);
         state.addChild(holderB, -1, nullptr);
     }
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
@@ -1007,29 +1106,32 @@ void SDBlastAudioProcessor::setStateInformation(const void* data, int sizeInByte
         // schemaVersion 2 (no "schemaVersion" property) have no
         // slot data and take the seeded-A path below.
         const int schemaVersion = static_cast<int>(tree.getProperty("schemaVersion", 1));
+        const auto stateType = apvts.state.getType();
         juce::ValueTree slotA, slotB;
-        int activeSlot = 0;
-        bool hasSlots = false;
+        int activeSlot = juce::jlimit(0, 1, static_cast<int>(tree.getProperty("abActiveSlot", 0)));
         if (schemaVersion >= 2)
         {
-            auto holderA = tree.getChildWithName("ABSlotA");
-            auto holderB = tree.getChildWithName("ABSlotB");
-            if (holderA.isValid() && holderA.getNumChildren() > 0)
+            while (true)
             {
-                slotA = holderA.getChild(0);
-                hasSlots = true;
-            }
-            if (holderB.isValid() && holderB.getNumChildren() > 0)
-                slotB = holderB.getChild(0);
-            activeSlot = juce::jlimit(0, 1, static_cast<int>(tree.getProperty("abActiveSlot", 0)));
-            if (holderA.isValid())
+                auto holderA = tree.getChildWithName("ABSlotA");
+                if (!holderA.isValid())
+                    break;
+                if (!slotA.isValid() && holderA.getNumChildren() > 0)
+                    slotA = holderA.getChild(0).createCopy();
                 tree.removeChild(holderA, nullptr);
-            if (holderB.isValid())
+            }
+            while (true)
+            {
+                auto holderB = tree.getChildWithName("ABSlotB");
+                if (!holderB.isValid())
+                    break;
+                if (!slotB.isValid() && holderB.getNumChildren() > 0)
+                    slotB = holderB.getChild(0).createCopy();
                 tree.removeChild(holderB, nullptr);
-            tree.removeProperty("schemaVersion", nullptr);
-            tree.removeProperty("abActiveSlot", nullptr);
+            }
         }
 
+        sanitizeSlotStateTree(tree);
         suppressLinkWatch.fetch_add(1, std::memory_order_relaxed);
         apvts.replaceState(tree);
         suppressLinkWatch.fetch_sub(1, std::memory_order_relaxed);
@@ -1037,21 +1139,28 @@ void SDBlastAudioProcessor::setStateInformation(const void* data, int sizeInByte
         linkHard.store(linkH, std::memory_order_relaxed);
         linkComp.store(linkC, std::memory_order_relaxed);
 
-        // A/B slots (schemaVersion 2): restore them from the slot
-        // holders extracted above. States saved before
-        // schemaVersion 2 have no slot data: seed slot A from the
-        // restored parameters and leave slot B never-stored.
-        if (hasSlots)
+        const bool validA = slotA.isValid() && slotA.hasType(stateType);
+        const bool validB = slotB.isValid() && slotB.hasType(stateType);
+        if (validA)
+            sanitizeSlotStateTree(slotA);
+        if (validB)
+            sanitizeSlotStateTree(slotB);
+
+        if (validA || validB)
         {
-            abSlotA = slotA;
-            abSlotB = slotB;
-            abActiveSlot = activeSlot;
+            const juce::ScopedLock lock(abLock);
+            abSlotA = validA ? slotA : juce::ValueTree();
+            abSlotB = validB ? slotB : juce::ValueTree();
+            if ((activeSlot == 0 && !validA) || (activeSlot == 1 && !validB))
+                activeSlot = 1 - activeSlot;
+            abActiveSlot.store(activeSlot, std::memory_order_relaxed);
         }
         else
         {
             storeAbSlot(0);
+            const juce::ScopedLock lock(abLock);
             abSlotB = juce::ValueTree();
-            abActiveSlot = 0;
+            abActiveSlot.store(0, std::memory_order_relaxed);
         }
 
         stateRestoreCount.fetch_add(1, std::memory_order_relaxed);

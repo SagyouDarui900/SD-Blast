@@ -238,23 +238,35 @@ public:
         }
     }
 
+    static constexpr float kMaxSafeSample = 1.0e6f;
+
+    static float sanitizeSample(float x) noexcept
+    {
+        return std::isfinite(x) ? std::clamp(x, -kMaxSafeSample, kMaxSafeSample) : 0.0f;
+    }
+
+    static float finiteOr(float x, float fallback) noexcept
+    {
+        return std::isfinite(x) ? x : fallback;
+    }
+
     void setSettings(const BlastSettings& s) noexcept
     {
         BlastSettings next = s;
         next.character = std::clamp(s.character, 0, 6);
-        next.macro = std::clamp(s.macro, 0.0f, 100.0f);
-        next.inputDriveDb = std::clamp(s.inputDriveDb, -24.0f, 24.0f);
-        next.subBypassHz = std::clamp(s.subBypassHz, 40.0f, 200.0f);
-        next.subWarmAmount = std::clamp(s.subWarmAmount, 0.0f, 1.0f);
-        next.warmDrive = std::clamp(s.warmDrive, 0.0f, 100.0f);
-        next.hardDrive = std::clamp(s.hardDrive, 0.0f, 100.0f);
-        next.lpfCutoffHz = std::clamp(s.lpfCutoffHz, 20.0f, 20000.0f);
-        next.lpfRes = std::clamp(s.lpfRes, 0.0f, 100.0f);
-        next.compAmount = std::clamp(s.compAmount, 0.0f, 100.0f);
+        next.macro = std::clamp(finiteOr(s.macro, 30.0f), 0.0f, 100.0f);
+        next.inputDriveDb = std::clamp(finiteOr(s.inputDriveDb, 0.0f), -24.0f, 24.0f);
+        next.subBypassHz = std::clamp(finiteOr(s.subBypassHz, 90.0f), 40.0f, 200.0f);
+        next.subWarmAmount = std::clamp(finiteOr(s.subWarmAmount, 0.5f), 0.0f, 1.0f);
+        next.warmDrive = std::clamp(finiteOr(s.warmDrive, 25.0f), 0.0f, 100.0f);
+        next.hardDrive = std::clamp(finiteOr(s.hardDrive, 0.0f), 0.0f, 100.0f);
+        next.lpfCutoffHz = std::clamp(finiteOr(s.lpfCutoffHz, 20000.0f), 20.0f, 20000.0f);
+        next.lpfRes = std::clamp(finiteOr(s.lpfRes, 0.0f), 0.0f, 100.0f);
+        next.compAmount = std::clamp(finiteOr(s.compAmount, 25.0f), 0.0f, 100.0f);
         next.oversampling = std::clamp(s.oversampling, 1, 8);
         next.safetyCeiling = std::clamp(s.safetyCeiling, 0, 1);
-        next.mix = std::clamp(s.mix, 0.0f, 100.0f);
-        next.outputDb = std::clamp(s.outputDb, -24.0f, 12.0f);
+        next.mix = std::clamp(finiteOr(s.mix, 100.0f), 0.0f, 100.0f);
+        next.outputDb = std::clamp(finiteOr(s.outputDb, 0.0f), -24.0f, 12.0f);
 
         const bool coeffDirty = !coeffsValid_
             || next.subBypassHz != settings_.subBypassHz
@@ -274,6 +286,7 @@ public:
             || next.mix != settings_.mix
             || next.warmDrive != settings_.warmDrive
             || next.hardDrive != settings_.hardDrive
+            || next.subWarmAmount != settings_.subWarmAmount
             || next.macro != settings_.macro
             || next.macroPreDrive != settings_.macroPreDrive
             || next.safetyCeiling != settings_.safetyCeiling
@@ -303,6 +316,7 @@ public:
         compGain_ = 1.0f;
         compTarget_ = 1.0f;
         compControlCounter_ = 0;
+        agCounter_ = 0;
         limiterGain_ = 1.0f;
         inSq_ = 0.0f;
         outSq_ = 0.0f;
@@ -310,6 +324,9 @@ public:
         lastAutoGainDb_ = 0.0f;
         agGainLin_ = 1.0f;
         smoothedGrDb_ = 0.0f;
+        prevSubProtect_ = false;
+        prevLowMono_ = false;
+        prevCharActive_ = false;
         // Parameter smoothers (and biquad coefficients) snap to their
         // targets on the first process() after a reset, so prepare /
         // un-bypass / factor switches start from the current settings
@@ -392,6 +409,10 @@ public:
             smPreDrive_ = tPreDrive_;
             smWarmAsymFactor_ = tWarmAsymFactor_;
             smHardCharGain_ = tHardCharGain_;
+            smSubWarmAmount_ = settings_.subWarmAmount;
+            prevSubProtect_ = settings_.subProtect;
+            prevLowMono_ = settings_.lowMono;
+            prevCharActive_ = (tWarmW_ + tHardW_ > 0.0f || settings_.compAmount > 0.0f) && !charTargetBypass_;
             for (auto& b : subLp_) b.snapCoeffs();
             for (auto& b : subHp_) b.snapCoeffs();
             for (auto& b : lpf_) b.snapCoeffs();
@@ -407,10 +428,8 @@ public:
 
         for (int n = 0; n < numSamples; ++n)
         {
-            float inL = left[n];
-            float inR = right[n];
-            if (!std::isfinite(inL)) inL = 0.0f;
-            if (!std::isfinite(inR)) inR = 0.0f;
+            float inL = sanitizeSample(left[n]);
+            float inR = sanitizeSample(right[n]);
             if (std::abs(inL) < 1e-18f) inL = 0.0f;
             if (std::abs(inR) < 1e-18f) inR = 0.0f;
 
@@ -433,6 +452,7 @@ public:
                 allConverged &= advanceSmoother(smPreDrive_, tPreDrive_, smoothAlphaCrush_);
                 allConverged &= advanceSmoother(smWarmAsymFactor_, tWarmAsymFactor_, smoothAlphaCrush_);
                 allConverged &= advanceSmoother(smHardCharGain_, tHardCharGain_, smoothAlphaCrush_);
+                allConverged &= advanceSmoother(smSubWarmAmount_, settings_.subWarmAmount, smoothAlphaCrush_);
                 crushSmoothersMoving_ = !allConverged;
                 recomputeDerived();
             }
@@ -472,8 +492,10 @@ public:
             // then starts from the frozen estimates, but the
             // correction is slew-limited to 12 dB/s, so the stale
             // start is inaudible.
+            // Use crush-rate RMS coeff so the 400 ms input RMS window
+            // matches the base-rate output RMS window at 2x/4x/8x OS.
             if (settings_.autoGain || smAutoGainMix_ > 1e-6f)
-                updateRms(inSq_, 0.5f * (inL * inL + inR * inR));
+                updateRms(inSq_, 0.5f * (inL * inL + inR * inR), rmsCoeffCrush_);
 
             // Low mono: 140 Hz low band is averaged across channels.
             // The high band comes from a matching Linkwitz-Riley
@@ -481,6 +503,11 @@ public:
             // a large low-frequency residual in each channel).
             if (settings_.lowMono)
             {
+                if (!prevLowMono_)
+                {
+                    for (auto& b : monoLp_) b.reset();
+                    for (auto& b : monoHp_) b.reset();
+                }
                 // (Local names avoid shadowing the lowL/lowR output
                 // parameters of this function.)
                 const float monoLowL = monoLp_[0].process(monoLp_[1].process(xL));
@@ -489,6 +516,7 @@ public:
                 xL = monoLow + monoHp_[0].process(monoHp_[1].process(xL));
                 xR = monoLow + monoHp_[2].process(monoHp_[3].process(xR));
             }
+            prevLowMono_ = settings_.lowMono;
 
             // Sub-protect split: low band bypasses crush / LPF / comp.
             // High band is the matching Linkwitz-Riley high-pass, so
@@ -496,11 +524,17 @@ public:
             float lowLv = 0.0f, lowRv = 0.0f, highL = xL, highR = xR;
             if (settings_.subProtect)
             {
+                if (!prevSubProtect_)
+                {
+                    for (auto& b : subLp_) b.reset();
+                    for (auto& b : subHp_) b.reset();
+                }
                 lowLv = subLp_[0].process(subLp_[1].process(xL));
                 lowRv = subLp_[2].process(subLp_[3].process(xR));
                 highL = subHp_[0].process(subHp_[1].process(xL));
                 highR = subHp_[2].process(subHp_[3].process(xR));
             }
+            prevSubProtect_ = settings_.subProtect;
 
             // Warm / Hard in parallel on the high band, driven harder
             // by the Macro-linked pre-drive (see recomputeTargets).
@@ -543,12 +577,16 @@ public:
             // dynamics pass, so the gate can lag one block behind
             // a Comp change (inaudible: the coefficients decide
             // the sound, this only skips an identity filter).
-            if ((driveSum > 0.0f || smCompAmount_ > 0.0f)
-                && (!charTargetBypass_ || !charFilter_[0].converged))
+            const bool charActive = (driveSum > 0.0f || smCompAmount_ > 0.0f)
+                && (!charTargetBypass_ || !charFilter_[0].converged);
+            if (charActive)
             {
+                if (!prevCharActive_)
+                    for (auto& b : charFilter_) b.reset();
                 crushedL = charFilter_[0].process(crushedL);
                 crushedR = charFilter_[1].process(crushedR);
             }
+            prevCharActive_ = charActive;
 
             // Low band also gets some crush (spec 5.7): Sub Warm
             // saturation on the protected low band, so a gabber
@@ -557,9 +595,9 @@ public:
             // band, keeping the bottom end from turning to mush.
             // With Warm at 0% or Sub Warm Off the low band is
             // untouched, as before.
-            if (settings_.subProtect && warmW > 0.0f && settings_.subWarmAmount > 0.0f)
+            if (settings_.subProtect && warmW > 0.0f && smSubWarmAmount_ > 1e-6f)
             {
-                const float a = settings_.subWarmAmount;
+                const float a = smSubWarmAmount_;
                 lowLv = (1.0f - a) * lowLv + a * fastWarm(lowLv * preDrive);
                 lowRv = (1.0f - a) * lowRv + a * fastWarm(lowRv * preDrive);
             }
@@ -728,10 +766,10 @@ public:
             // slew-limited to 12 dB/s on re-enable, so the frozen
             // estimates cannot jump the gain.
             if (settings_.autoGain || smAutoGainMix_ > 1e-6f)
-                updateRms(outSq_, 0.5f * (wetL * wetL + wetR * wetR));
+                updateRms(outSq_, 0.5f * (wetL * wetL + wetR * wetR), rmsCoeff_);
             if (settings_.autoGain)
             {
-                if ((n & 15) == 0)
+                if (agCounter_ == 0)
                 {
                     float targetDb = 0.0f;
                     if (inSq_ > 1e-12f && outSq_ > 1e-12f)
@@ -743,6 +781,7 @@ public:
                     lastAutoGainDb_ = autoGainDb_;
                     agGainLin_ = std::exp2(autoGainDb_ * kLog2_10Over20);
                 }
+                agCounter_ = (agCounter_ + 1) & 15;
             }
             if (smAutoGainMix_ > 1e-6f)
             {
@@ -1033,6 +1072,12 @@ private:
             const float y = b0 * x + z1;
             z1 = b1 * x - a1 * y + z2;
             z2 = b2 * x - a2 * y;
+            if (!std::isfinite(y + z1 + z2))
+            {
+                z1 = 0.0f;
+                z2 = 0.0f;
+                return 0.0f;
+            }
             return y;
         }
     };
@@ -1063,9 +1108,11 @@ private:
         }
     };
 
-    void updateRms(float& sq, float instant) noexcept
+    void updateRms(float& sq, float instant, float coeff) noexcept
     {
-        sq += (instant - sq) * (1.0f - rmsCoeff_);
+        sq += (instant - sq) * (1.0f - coeff);
+        if (!std::isfinite(sq))
+            sq = 0.0f;
     }
 
     static float onePoleCoeff(double tauSeconds, double sampleRate) noexcept
@@ -1096,7 +1143,8 @@ private:
         }
         limiterAttackCoeff_ = onePoleCoeff(0.00005, baseSr); // 0.05 ms
         limiterReleaseCoeff_ = onePoleCoeff(0.100, baseSr);  // 100 ms
-        rmsCoeff_ = onePoleCoeff(0.400, baseSr);             // 400 ms window
+        rmsCoeff_ = onePoleCoeff(0.400, baseSr);             // 400 ms window (base rate)
+        rmsCoeffCrush_ = onePoleCoeff(0.400, crushSr);       // 400 ms window (crush/OS rate)
         autoGainSmoothCoeff_ = onePoleCoeff(0.100, baseSr);  // 100 ms smoothing
         smoothAlphaCrush_ = 1.0f - onePoleCoeff(0.010, crushSr); // 10 ms smoother
         smoothAlphaDyn_ = 1.0f - onePoleCoeff(0.010, baseSr);    // 10 ms smoother
@@ -1222,14 +1270,6 @@ private:
             warmInvT_ = (warmTanhK > 1e-6f) ? (1.0f / warmTanhK) : 1.0f;
             warmAsym_ = smWarmAsymFactor_ * smWarmW_;
         }
-        if (smHardW_ != prevHardW_ || smHardCharGain_ != prevHardCharGain_)
-        {
-            prevHardW_ = smHardW_;
-            prevHardCharGain_ = smHardCharGain_;
-            hardGain_ = (1.0f + smHardW_ * 2.5f) * smHardCharGain_;
-            hardPos_ = 1.0f - 0.7f * smHardW_;
-            hardNeg_ = hardPos_ * 0.75f;
-        }
     }
 
     // dB <-> linear conversions via exp2/log2 (same identities
@@ -1275,15 +1315,10 @@ private:
     float warmK_ = 0.5f;
     float warmInvT_ = 1.0f;
     float warmAsym_ = 0.0f;
-    float hardGain_ = 1.0f;
-    float hardPos_ = 1.0f;
-    float hardNeg_ = 0.75f;
     // Last inputs recomputeDerived() was computed from (-1 =
     // "never", outside the 0..1 / 0.2..0.25 ranges).
     float prevWarmW_ = -1.0f;
     float prevWarmAsymFactor_ = -1.0f;
-    float prevHardW_ = -1.0f;
-    float prevHardCharGain_ = -1.0f;
 
     DcBlocker dcL_;
     DcBlocker dcR_;
@@ -1314,9 +1349,13 @@ private:
     float smAutoGainMix_ = 0.0f;
     float smWarmAsymFactor_ = 0.25f;
     float smHardCharGain_ = 1.0f;
+    float smSubWarmAmount_ = 0.5f;
     float smCompAmount_ = 0.0f;
     float smThreshLin_ = 1.0f;
     float smCompInvDiff_ = 0.0f;
+    bool prevSubProtect_ = false;
+    bool prevLowMono_ = false;
+    bool prevCharActive_ = false;
 
     float compAttackCoeff_ = 0.0f;
     float compReleaseCoeff_ = 0.0f;
@@ -1325,12 +1364,14 @@ private:
     float limiterAttackCoeff_ = 0.0f;
     float limiterReleaseCoeff_ = 0.0f;
     float rmsCoeff_ = 0.0f;
+    float rmsCoeffCrush_ = 0.0f;
     float autoGainSmoothCoeff_ = 0.0f;
 
     float compEnv_ = 0.0f;
     float compGain_ = 1.0f;
     float compTarget_ = 1.0f;
     int compControlCounter_ = 0;
+    int agCounter_ = 0;
     float limiterGain_ = 1.0f;
     float inSq_ = 0.0f;
     float outSq_ = 0.0f;

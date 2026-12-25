@@ -59,6 +59,7 @@ public:
         const bool  bypassed   = rawBypass->load(std::memory_order_relaxed) > 0.5f;
         const bool  thick      = rawThick->load(std::memory_order_relaxed) > 0.5f;
         const bool  preDriveOn = processor.isWarmLinked() || processor.isHardLinked();
+        const double curSr     = (processor.getSampleRate() > 0.0) ? processor.getSampleRate() : 48000.0;
 
         float nextIn  = (rawIn > smoothInDb)   ? rawIn  : (smoothInDb * 0.72f + rawIn * 0.28f);
         float nextOut = (rawOut > smoothOutDb) ? rawOut : (smoothOutDb * 0.72f + rawOut * 0.28f);
@@ -78,7 +79,8 @@ public:
             || lpfCut != cachedLpfCut || lpfRes != cachedLpfRes
             || subBypass != cachedSubBypass || subProt != cachedSubProt
             || character != cachedChar
-            || warm != cachedWarm || hard != cachedHard || comp != cachedComp;
+            || warm != cachedWarm || hard != cachedHard || comp != cachedComp
+            || std::abs(curSr - cachedSr) > 0.5;
         const bool metersChanged = bypassed != cachedBypassed
             || (nextIn != smoothInDb && (nextIn <= -100.0f || std::abs(nextIn - smoothInDb) > 0.15f))
             || (nextOut != smoothOutDb && (nextOut <= -100.0f || std::abs(nextOut - smoothOutDb) > 0.15f))
@@ -104,6 +106,7 @@ public:
         cachedBypassed   = bypassed;
         cachedThick      = thick;
         cachedPreDriveOn = preDriveOn;
+        cachedSr         = curSr;
 
         if (curveDirty)
             curvePathDirty = true;
@@ -239,7 +242,27 @@ public:
             chamfer(cx1 - 7.0f * sc, cy1, cx1, cy1 - 7.0f * sc, cx1 + 3.0f * sc, cy1 + 3.0f * sc);
         }
 
-        const float alphaDim = cachedBypassed ? 0.42f : 1.0f;
+        auto drawTextChip = [&](const juce::String& text, juce::Rectangle<float> rect,
+                                juce::Justification just, juce::Colour textCol)
+        {
+            const auto f = lookAndFeel.monoFontPhysical(juce::jmax(10.5f, 10.5f * sc));
+            const float tw = juce::GlyphArrangement::getStringWidth(f, text) + 4.0f * sx;
+            const float th = juce::jmax(12.0f, 12.0f * sc);
+            float x = rect.getX();
+            if (just.testFlags(juce::Justification::right))
+                x = rect.getRight() - tw;
+            const float y = just.testFlags(juce::Justification::bottom)
+                ? (rect.getBottom() - th)
+                : just.testFlags(juce::Justification::verticallyCentred)
+                    ? (rect.getCentreY() - th * 0.5f)
+                    : rect.getY();
+            const juce::Rectangle<float> chip(x, y, tw, th);
+            g.setColour(pal.baseBg);
+            g.fillRect(chip);
+            g.setColour(textCol);
+            g.setFont(f);
+            g.drawText(text, chip, juce::Justification::centred, false);
+        };
 
         // --- Left Pane: Waveshaper Transfer Curve ---
         {
@@ -251,28 +274,27 @@ public:
             g.drawLine(centreX, curveRect.getY(), centreX, curveRect.getBottom(), hairW);
             g.drawLine(curveRect.getX(), curveRect.getBottom(), curveRect.getRight(), curveRect.getY(), hairW);
 
-            g.setColour(pal.mainAccent.withMultipliedAlpha(alphaDim));
+            g.setColour(cachedBypassed ? pal.textDisabled : pal.mainAccent);
             g.strokePath(cachedCurvePath, sd::ui::strokeType(sd::ui::kLineMain, sc));
 
-            // Active input amplitude ball along transfer curve.
+            // Active input amplitude ball along transfer curve using cached coeffs.
             if (!cachedBypassed && smoothInDb > -60.0f)
             {
                 const float inAmp = juce::jlimit(0.0f, 1.0f, std::pow(10.0f, smoothInDb / 20.0f));
-                const float outAmp = juce::jlimit(-1.0f, 1.0f, evalTransfer(inAmp, transferCoeffs()));
+                const float outAmp = juce::jlimit(-1.0f, 1.0f, evalTransfer(inAmp, cachedTransferCoeffs));
                 const float bx = curveRect.getCentreX() + inAmp * (curveRect.getWidth() * 0.48f);
                 const float by = curveRect.getCentreY() - outAmp * (curveRect.getHeight() * 0.46f);
                 g.setColour(pal.textMain);
                 g.fillEllipse(bx - 3.5f * sc, by - 3.5f * sc, 7.0f * sc, 7.0f * sc);
             }
 
-            g.setColour(pal.textDisabled);
-            g.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.5f, 10.5f * sc)));
-            g.drawText("SHAPER", curveRect.reduced(4.0f * sx, 2.0f * sy), juce::Justification::topLeft, false);
+            const auto innerCurve = curveRect.reduced(3.0f * sx, 2.0f * sy);
+            drawTextChip("SHAPER", innerCurve, juce::Justification::topLeft, pal.textDisabled);
             if (std::abs(cachedInputDrive) >= 0.5f)
             {
                 juce::String driveText = juce::String(cachedInputDrive > 0.0f ? "+" : "")
                     + juce::String(cachedInputDrive, 1) + " dB";
-                g.drawText(driveText, curveRect.reduced(4.0f * sx, 2.0f * sy), juce::Justification::topRight, false);
+                drawTextChip(driveText, innerCurve, juce::Justification::topRight, pal.textDisabled);
             }
         }
 
@@ -292,27 +314,36 @@ public:
             g.drawLine(plotRect.getX(), y12, plotRect.getRight(), y12, hairW);
 
             // Sub-protect vertical marker
+            float subX = 0.0f;
             if (cachedSubProt)
             {
-                const float subX = snapHairline(freqToX(cachedSubBypass, plotRect));
+                subX = snapHairline(freqToX(cachedSubBypass, plotRect));
                 g.setColour(pal.textDisabled);
                 g.drawLine(subX, plotRect.getY(), subX, plotRect.getBottom(), hairW);
             }
 
-            // Frequency response curve
-            g.setColour(pal.mainAccent.withMultipliedAlpha(0.22f * alphaDim));
+            // Solid opaque frequency response fill & stroke (Y2K flat style)
+            g.setColour(cachedBypassed ? pal.borderLine : pal.subDecor);
             g.fillPath(cachedToneFillPath);
-            g.setColour(pal.mainAccent.withMultipliedAlpha(alphaDim));
+            g.setColour(cachedBypassed ? pal.textDisabled : pal.mainAccent);
             g.strokePath(cachedToneStrokePath, sd::ui::strokeType(sd::ui::kLineMain, sc));
 
-            g.setColour(pal.textDisabled);
-            g.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.5f, 10.5f * sc)));
-            g.drawText("TONE / LPF", plotRect.reduced(4.0f * sx, 2.0f * sy), juce::Justification::topLeft, false);
+            // Re-stroke frame/grid ticks lightly so labels sit cleanly on top
+            g.setColour(pal.subDecor);
+            strokeFrame(plotRect);
 
-            // No numeric GR readout here: the LEVELS card below the
-            // visualizer already shows GR/OUT values, and the GR mini
-            // bar below keeps the colour-coded level. (The duplicate
-            // top-right "GR -x.x dB" text was removed.)
+            const auto innerPlot = plotRect.reduced(3.0f * sx, 2.0f * sy);
+            drawTextChip("TONE / LPF", innerPlot, juce::Justification::topLeft, pal.textDisabled);
+            drawTextChip("0dB", juce::Rectangle<float>(plotRect.getX(), y0 - 6.0f * sc, plotRect.getWidth() - 3.0f * sx, 12.0f * sc),
+                         juce::Justification::centredRight, pal.textDisabled);
+            drawTextChip("-12", juce::Rectangle<float>(plotRect.getX(), y12 - 6.0f * sc, plotRect.getWidth() - 3.0f * sx, 12.0f * sc),
+                         juce::Justification::centredRight, pal.textDisabled);
+            if (cachedSubProt)
+            {
+                const float subLabelX = juce::jlimit(innerPlot.getX(), innerPlot.getRight() - 28.0f * sx, subX + 2.0f * sx);
+                drawTextChip("SUB", juce::Rectangle<float>(subLabelX, innerPlot.getY(), innerPlot.getRight() - subLabelX, innerPlot.getHeight()),
+                             juce::Justification::bottomLeft, pal.textDisabled);
+            }
 
             // Bottom strip inside right pane: IN / OUT / GR compact horizontal bars
             const float thirdW = (meterRect.getWidth() - 8.0f * sx) / 3.0f;
@@ -321,16 +352,13 @@ public:
                 r = snapRectEdges(r);
                 g.setColour(pal.subDecor);
                 strokeFrame(r);
-                // The fill starts at the frame's inner edge (the
-                // frame now sits fully inside the rectangle, so
-                // the inset is the full frame width).
                 const float fillW = juce::jlimit(0.0f, 1.0f, norm) * (r.getWidth() - 2.0f * subW);
                 if (fillW > 0.5f)
                 {
-                    g.setColour(col.withMultipliedAlpha(alphaDim));
+                    g.setColour(cachedBypassed ? pal.borderLine : col);
                     g.fillRect(r.getX() + subW, r.getY() + subW, fillW, r.getHeight() - 2.0f * subW);
                 }
-                g.setColour(pal.textMain);
+                g.setColour(cachedBypassed ? pal.textDisabled : pal.textMain);
                 g.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.5f, 10.5f * sc)));
                 g.drawText(tag, r.reduced(4.0f * sx, 0.0f), juce::Justification::centredLeft, false);
             };
@@ -414,11 +442,11 @@ private:
     {
         cachedCurvePath.clear();
         constexpr int kPts = 45;
-        const TransferCoeffs c = transferCoeffs();
+        cachedTransferCoeffs = transferCoeffs();
         for (int i = 0; i < kPts; ++i)
         {
             const float xNorm = -1.0f + 2.0f * static_cast<float>(i) / static_cast<float>(kPts - 1);
-            const float yNorm = juce::jlimit(-1.05f, 1.05f, evalTransfer(xNorm, c));
+            const float yNorm = juce::jlimit(-1.05f, 1.05f, evalTransfer(xNorm, cachedTransferCoeffs));
             const float px = r.getCentreX() + xNorm * (r.getWidth() * 0.48f);
             const float py = r.getCentreY() - yNorm * (r.getHeight() * 0.46f);
             if (i == 0)
@@ -472,7 +500,7 @@ private:
         if (plotRect.getWidth() <= 4.0f || plotRect.getHeight() <= 4.0f)
             return;
 
-        constexpr double kVisSr = 48000.0;
+        const double kVisSr = cachedSr;
         const float res = cachedLpfRes * 0.01f;
         const float q = 0.70710678f + res * res * 7.3f;
         const bool lpfBypass = (cachedLpfCut >= 20000.0f && cachedLpfRes <= 0.0f);
@@ -480,7 +508,8 @@ private:
         BiquadMag lpf {};
         if (!lpfBypass)
         {
-            const double w0 = 2.0 * 3.141592653589793 * static_cast<double>(cachedLpfCut) / kVisSr;
+            const double safeCut = std::clamp(static_cast<double>(cachedLpfCut), 1.0, kVisSr * 0.49);
+            const double w0 = 2.0 * 3.141592653589793 * safeCut / kVisSr;
             const double alpha = std::sin(w0) / (2.0 * static_cast<double>(q));
             const double cosw = std::cos(w0);
             const double a0 = 1.0 + alpha;
@@ -574,6 +603,8 @@ private:
     float cachedLpfCut = 20000.0f, cachedLpfRes = 0.0f, cachedSubBypass = 90.0f;
     bool cachedSubProt = true, cachedBypassed = false, cachedThick = false, cachedPreDriveOn = false;
     int cachedChar = 0;
+    double cachedSr = 48000.0;
+    TransferCoeffs cachedTransferCoeffs;
 
     juce::Path cachedCurvePath;
     juce::Path cachedToneStrokePath;

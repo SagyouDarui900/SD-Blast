@@ -746,9 +746,9 @@ void testEditorLayoutAndRestore()
     auto editor = std::unique_ptr<juce::AudioProcessorEditor>(proc2.createEditor());
     CHECK(editor != nullptr);
 
-    // SD-Verb-style editor: 720x500 base, fixed aspect, up to 1440x1000.
-    const int sizes[2][2] = { { 720, 500 }, { 1440, 1000 } };
-    for (int s = 0; s < 2; ++s)
+    // SD-Verb-style editor: 540x375 min, 720x500 base, fixed aspect, up to 1440x1000.
+    const int sizes[3][2] = { { 540, 375 }, { 720, 500 }, { 1440, 1000 } };
+    for (int s = 0; s < 3; ++s)
     {
         const int w = sizes[s][0];
         const int h = sizes[s][1];
@@ -798,7 +798,7 @@ void testEditorLayoutAndRestore()
 
     editor.reset();
 
-    std::cout << "  [OK] editor layout (720x500 / 1440x1000) and state restore with open editor\n";
+    std::cout << "  [OK] editor layout (540x375 / 720x500 / 1440x1000) and state restore with open editor\n";
 }
 void testBypassLatencyAndLargeBlock()
 {
