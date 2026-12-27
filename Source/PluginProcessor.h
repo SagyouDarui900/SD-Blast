@@ -118,7 +118,7 @@ public:
 
     // Presets (0..5 original + 6..11 extended).
     static void applyPreset(juce::AudioProcessorValueTreeState& apvts, int presetIndex);
-    static int getNumPresets() noexcept { return 12; }
+    static int getNumPresets() noexcept { return 14; }
     static juce::String getPresetName(int presetIndex);
 
     // Parameter IDs (spec 5.3, 18 items, plus bypass like SD-Maxi)
@@ -141,6 +141,10 @@ public:
     static const juce::String paramMix;
     static const juce::String paramOutput;
     static const juce::String paramBypass;
+
+    // Flushes any pending AsyncUpdater work (used by tests to verify
+    // deferred setLatencySamples() updates deterministically).
+    void flushPendingAsyncUpdates() { handleUpdateNowIfNeeded(); }
 
 private:
     juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
@@ -226,6 +230,10 @@ private:
     juce::AudioBuffer<float> lowBaseBuffer;
     int preparedBlockSize = 512;
     int currentFactor = 1; // 1, 2, 4 or 8
+    bool prevOsSubProtect = false;
+    std::atomic<int> currentLatencySamples { 0 };
+    std::atomic<int> pendingLatencySamples { -1 };
+    std::atomic<bool> pendingMacroSync { false };
 
     // Mix / Output smoothing for the oversampling path, where the
     // wrapper (not the engine) applies them against the delayed
@@ -279,7 +287,7 @@ private:
     // the host echoing getCurrentProgram() (which reports 0 for
     // Custom) and must not re-apply Default. Consumed by that
     // one call; cleared by any explicit preset application.
-    bool ignoreNextProgramZeroAfterRestore = false;
+    std::atomic<bool> ignoreNextProgramZeroAfterRestore { false };
     std::atomic<float> inPeakDb { -100.0f };
     std::atomic<float> outPeakDb { -100.0f };
     std::atomic<float> heldInPeakDb { -100.0f };

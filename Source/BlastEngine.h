@@ -313,6 +313,7 @@ public:
         dcL_.reset();
         dcR_.reset();
         compEnv_ = 0.0f;
+        dryCopyValid_ = false;
         compGain_ = 1.0f;
         compTarget_ = 1.0f;
         compControlCounter_ = 0;
@@ -396,7 +397,7 @@ public:
     // Output itself at 2x/4x/8x). No allocation, no locks.
     void processCrush(float* left, float* right, int numSamples, float* lowL, float* lowR) noexcept
     {
-        if (left == nullptr || right == nullptr || lowL == nullptr || lowR == nullptr || numSamples <= 0)
+        if (left == nullptr || right == nullptr || numSamples <= 0)
             return;
         if (static_cast<size_t>(numSamples) > dryL_.size())
             return; // caller prepared for a smaller block; never overrun
@@ -425,6 +426,7 @@ public:
 
         const bool needDryCopy = settings_.applyMixAndOutput
             && (tMix_ < 1.0f || smMix_ < 0.999999f);
+        dryCopyValid_ = needDryCopy;
 
         for (int n = 0; n < numSamples; ++n)
         {
@@ -615,8 +617,11 @@ public:
 
             left[n] = crushedL;
             right[n] = crushedR;
-            lowL[n] = lowLv;
-            lowR[n] = lowRv;
+            if (lowL != nullptr && lowR != nullptr)
+            {
+                lowL[n] = lowLv;
+                lowR[n] = lowRv;
+            }
         }
     }
 
@@ -648,13 +653,13 @@ public:
             dynPrimed_ = true;
         }
 
-        // Same definition as the pre-split process(): the Dry copy
-        // was made by processCrush when the engine applies Mix /
-        // Output itself (1x path). smMix_ here is the value from
-        // the previous block (the dynamics smoothers have not
-        // advanced for this block yet), exactly as before.
-        const bool needDryCopy = settings_.applyMixAndOutput
-            && (tMix_ < 1.0f || smMix_ < 0.999999f);
+        // Explicit data flow from processCrush(): inSq_ has already
+        // advanced to the end of the chunk during processCrush(), so
+        // at sample n=0 of processDynamics() the Auto-Gain RMS window
+        // leads outSq_ by up to one block (e.g. ~42.7 ms at 48 kHz /
+        // 2048 samples, ~10.7% of the 400 ms window); both RMS
+        // estimators share the same 400 ms time constant.
+        const bool needDryCopy = settings_.applyMixAndOutput && dryCopyValid_;
 
         float minCompGainThisBlock = 1.0f;
 
@@ -726,6 +731,7 @@ public:
             else
             {
                 compEnv_ = 0.0f;
+        dryCopyValid_ = false;
                 compGain_ = 1.0f;
                 compTarget_ = 1.0f;
                 compControlCounter_ = 0;
@@ -931,9 +937,8 @@ public:
         if (drive01 <= 0.0f)
             return x;
         float y = x * (1.0f + drive01 * 2.5f) * charGain;
-        float t = std::fmod(y + 1.0f, 4.0f);
-        if (t < 0.0f)
-            t += 4.0f;
+        float t = (y + 1.0f) * 0.25f;
+        t = (t - std::floor(t)) * 4.0f;
         return (t < 2.0f) ? (t - 1.0f) : (3.0f - t);
     }
 
@@ -994,13 +999,6 @@ private:
             a1 += (ta1 - a1) * alpha;
             a2 += (ta2 - a2) * alpha;
             refreshConverged();
-        }
-
-        bool coeffsNearIdentity() const noexcept
-        {
-            return std::abs(b0 - 1.0f) < 1e-6f && std::abs(b1) < 1e-6f
-                && std::abs(b2) < 1e-6f && std::abs(a1) < 1e-6f
-                && std::abs(a2) < 1e-6f;
         }
 
         void setIdentity() noexcept
@@ -1145,10 +1143,10 @@ private:
         limiterReleaseCoeff_ = onePoleCoeff(0.100, baseSr);  // 100 ms
         rmsCoeff_ = onePoleCoeff(0.400, baseSr);             // 400 ms window (base rate)
         rmsCoeffCrush_ = onePoleCoeff(0.400, crushSr);       // 400 ms window (crush/OS rate)
-        autoGainSmoothCoeff_ = onePoleCoeff(0.100, baseSr);  // 100 ms smoothing
+        const float autoGainSmoothCoeff = onePoleCoeff(0.100, baseSr);  // 100 ms smoothing
         smoothAlphaCrush_ = 1.0f - onePoleCoeff(0.010, crushSr); // 10 ms smoother
         smoothAlphaDyn_ = 1.0f - onePoleCoeff(0.010, baseSr);    // 10 ms smoother
-        agSmooth16_ = 1.0f - std::pow(autoGainSmoothCoeff_, 16.0f);
+        agSmooth16_ = 1.0f - std::pow(autoGainSmoothCoeff, 16.0f);
         agMaxStep_ = 12.0f * 16.0f / static_cast<float>(baseSr);
         dcL_.setSampleRate(baseSr);
         dcR_.setSampleRate(baseSr);
@@ -1356,6 +1354,7 @@ private:
     bool prevSubProtect_ = false;
     bool prevLowMono_ = false;
     bool prevCharActive_ = false;
+    bool dryCopyValid_ = false;
 
     float compAttackCoeff_ = 0.0f;
     float compReleaseCoeff_ = 0.0f;
@@ -1365,7 +1364,6 @@ private:
     float limiterReleaseCoeff_ = 0.0f;
     float rmsCoeff_ = 0.0f;
     float rmsCoeffCrush_ = 0.0f;
-    float autoGainSmoothCoeff_ = 0.0f;
 
     float compEnv_ = 0.0f;
     float compGain_ = 1.0f;

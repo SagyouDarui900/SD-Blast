@@ -134,6 +134,7 @@ void SDBlastAudioProcessor::parameterChanged(const juce::String& parameterID, fl
     if (parameterID == paramMacro || parameterID == paramCharacter)
     {
         noteMacroEdit();
+        pendingMacroSync.store(true, std::memory_order_release);
         triggerAsyncUpdate();
     }
     else
@@ -145,7 +146,12 @@ void SDBlastAudioProcessor::parameterChanged(const juce::String& parameterID, fl
 
 void SDBlastAudioProcessor::handleAsyncUpdate()
 {
-    syncLinkedParametersToMacro();
+    const int lat = pendingLatencySamples.exchange(-1, std::memory_order_acq_rel);
+    if (lat >= 0)
+        setLatencySamples(lat);
+
+    if (pendingMacroSync.exchange(false, std::memory_order_acq_rel))
+        syncLinkedParametersToMacro();
 }
 
 void SDBlastAudioProcessor::syncLinkedParametersToMacro()
@@ -169,7 +175,7 @@ void SDBlastAudioProcessor::applyPresetByIndex(int presetIndex)
 {
     if (presetIndex < 0 || presetIndex >= getNumPresets())
         return;
-    ignoreNextProgramZeroAfterRestore = false;
+    ignoreNextProgramZeroAfterRestore.store(false, std::memory_order_relaxed);
     suppressLinkWatch.fetch_add(1, std::memory_order_relaxed);
     applyPreset(apvts, presetIndex);
     suppressLinkWatch.fetch_sub(1, std::memory_order_relaxed);
@@ -200,9 +206,8 @@ void SDBlastAudioProcessor::setCurrentProgram(int index)
 {
     if (index < 0 || index >= getNumPresets())
         return;
-    if (ignoreNextProgramZeroAfterRestore)
+    if (ignoreNextProgramZeroAfterRestore.exchange(false, std::memory_order_acq_rel))
     {
-        ignoreNextProgramZeroAfterRestore = false;
         if (index == 0)
             return; // host echoing getCurrentProgram() after a Custom restore
     }
@@ -463,6 +468,8 @@ juce::String SDBlastAudioProcessor::getPresetName(int presetIndex)
         case 9:  return "Acid Reso";
         case 10: return "Vocal Grit";
         case 11: return "Lo-Fi Crush";
+        case 12: return "Rectify Buzz";
+        case 13: return "Wavefold Grit";
         default: return {}; // out of range: no name (was "Default")
     }
 }
@@ -522,7 +529,9 @@ void SDBlastAudioProcessor::applyPreset(juce::AudioProcessorValueTreeState& apvt
         case 8:  setAll(0, 45.0f, 45.0f, 10.0f, 30.0f, 10000.0f, 100.0f, 100.0f, true, true,   0.0f, false, true);  break; // 808 Sub Safe
         case 9:  setAll(3, 60.0f, 25.0f, 55.0f, 40.0f,  3200.0f,  90.0f, 100.0f, true, false, 55.0f, false, true);  break; // Acid Reso
         case 10: setAll(2, 35.0f, 20.0f, 10.0f, 35.0f, 20000.0f, 120.0f,  75.0f, true, false,  0.0f, false, true);  break; // Vocal Grit
-        case 11: setAll(3, 55.0f, 30.0f, 50.0f, 50.0f,  4500.0f,  90.0f, 100.0f, false, false, 25.0f, true, true);  break; // Lo-Fi Crush
+        case 11: setAll(4, 55.0f, 30.0f, 50.0f, 50.0f,  4500.0f,  90.0f, 100.0f, false, false, 25.0f, true, true);  break; // Lo-Fi Crush (Bitcrush)
+        case 12: setAll(5, 50.0f, 20.0f, 45.0f, 40.0f,  8500.0f,  95.0f,  85.0f, true,  false, 10.0f, false, true); break; // Rectify Buzz
+        case 13: setAll(6, 55.0f, 25.0f, 55.0f, 35.0f, 11000.0f,  95.0f,  80.0f, true,  false, 15.0f, false, true); break; // Wavefold Grit
         case 0: // Default
         default: setAll(0, 30.0f, 25.0f,  0.0f, 25.0f, 20000.0f,  90.0f, 100.0f); break;
     }
@@ -590,6 +599,9 @@ void SDBlastAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
     engine.setBaseRate(sampleRate);
     engine.setSampleRate(sampleRate);
     currentFactor = 1;
+    prevOsSubProtect = false;
+    currentLatencySamples.store(0, std::memory_order_release);
+    pendingLatencySamples.store(-1, std::memory_order_release);
     setLatencySamples(0);
 
     oversampling2x.initProcessing(static_cast<size_t>(safeBlockSize));
@@ -658,7 +670,7 @@ void SDBlastAudioProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffe
 
 void SDBlastAudioProcessor::outputLatencyAlignedDry(juce::AudioBuffer<float>& buffer, int numSamples)
 {
-    const int latency = getLatencySamples();
+    const int latency = currentLatencySamples.load(std::memory_order_acquire);
     const int bufLen = static_cast<int>(dryDelayBuffer[0].size());
     if (latency <= 0 || bufLen < latency + 1)
         return; // latency 0: the buffer already holds the dry input
@@ -748,7 +760,7 @@ void SDBlastAudioProcessor::processCommon(juce::AudioBuffer<float>& buffer, juce
     // bypassed, so changing the factor during bypass updates the
     // reported latency and the dry-ring delay immediately instead
     // of leaving the bypass output misaligned until un-bypass.
-    const int osChoice = static_cast<int>(pOversampling->load(std::memory_order_relaxed));
+    const int osChoice = static_cast<int>(std::lround(pOversampling->load(std::memory_order_relaxed)));
     const int factor = (osChoice == 3) ? 8 : (osChoice == 2) ? 4 : (osChoice == 1) ? 2 : 1;
     if (factor != currentFactor)
     {
@@ -758,7 +770,12 @@ void SDBlastAudioProcessor::processCommon(juce::AudioBuffer<float>& buffer, juce
             : (factor == 2) ? static_cast<int>(std::lround(oversampling2x.getLatencyInSamples()))
             : (factor == 4) ? static_cast<int>(std::lround(oversampling4x.getLatencyInSamples()))
                             : static_cast<int>(std::lround(oversampling8x.getLatencyInSamples()));
-        setLatencySamples(latency);
+        // Update the internal ring-buffer latency immediately, and
+        // delegate setLatencySamples() (which notifies the host) to
+        // the message thread via AsyncUpdater.
+        currentLatencySamples.store(latency, std::memory_order_release);
+        pendingLatencySamples.store(latency, std::memory_order_release);
+        triggerAsyncUpdate();
         for (auto& chBuf : dryDelayBuffer)
             std::fill(chBuf.begin(), chBuf.end(), 0.0f);
         dryDelayWritePos = 0;
@@ -778,6 +795,7 @@ void SDBlastAudioProcessor::processCommon(juce::AudioBuffer<float>& buffer, juce
         oversampling8xLow.reset();
         engine.resetPreservingAutoGain();
         osSmoothersPrimed = false;
+        prevOsSubProtect = false;
         bypassResetDone = false;
     }
 
@@ -795,6 +813,7 @@ void SDBlastAudioProcessor::processCommon(juce::AudioBuffer<float>& buffer, juce
             oversampling4xLow.reset();
             oversampling8xLow.reset();
             osSmoothersPrimed = false;
+            prevOsSubProtect = false;
             bypassResetDone = true;
         }
         outputLatencyAlignedDry(buffer, numSamples);
@@ -808,7 +827,7 @@ void SDBlastAudioProcessor::processCommon(juce::AudioBuffer<float>& buffer, juce
     const bool crossfading = bypassMixSmoothed.isSmoothing()
         || bypassMixSmoothed.getCurrentValue() < 1.0f;
 
-    const int character = static_cast<int>(pCharacter->load(std::memory_order_relaxed));
+    const int character = static_cast<int>(std::lround(pCharacter->load(std::memory_order_relaxed)));
     const float macro = pMacro->load(std::memory_order_relaxed);
 
     // Effective Warm / Hard / Comp: macro targets while linked,
@@ -844,7 +863,7 @@ void SDBlastAudioProcessor::processCommon(juce::AudioBuffer<float>& buffer, juce
     settings.thick = pThick->load(std::memory_order_relaxed) > 0.5f;
     settings.oversampling = factor;
     settings.autoGain = pAutoGain->load(std::memory_order_relaxed) > 0.5f;
-    settings.safetyCeiling = static_cast<int>(pSafetyCeiling->load(std::memory_order_relaxed));
+    settings.safetyCeiling = static_cast<int>(std::lround(pSafetyCeiling->load(std::memory_order_relaxed)));
     settings.mix = pMix->load(std::memory_order_relaxed);
     settings.outputDb = pOutput->load(std::memory_order_relaxed);
     settings.macroPreDrive = linkWarm.load(std::memory_order_relaxed)
@@ -920,7 +939,7 @@ void SDBlastAudioProcessor::processCommon(juce::AudioBuffer<float>& buffer, juce
         engine.setSettings(settings);
 
         const int bufLen = static_cast<int>(dryDelayBuffer[0].size());
-        const int latency = std::clamp(getLatencySamples(), 0, std::max(0, bufLen - 1));
+        const int latency = std::clamp(currentLatencySamples.load(std::memory_order_acquire), 0, std::max(0, bufLen - 1));
         const int maxChunk = std::max(1, std::min(preparedBlockSize, bufLen - latency - 1));
         auto& os = (factor == 2) ? oversampling2x : (factor == 4) ? oversampling4x : oversampling8x;
         auto& osLow = (factor == 2) ? oversampling2xLow : (factor == 4) ? oversampling4xLow : oversampling8xLow;
@@ -956,12 +975,26 @@ void SDBlastAudioProcessor::processCommon(juce::AudioBuffer<float>& buffer, juce
             auto upBlock = os.processSamplesUp(chunkBlock);
             const int osSamples = static_cast<int>(upBlock.getNumSamples());
             auto lowBaseBlock = juce::dsp::AudioBlock<float>(lowBaseBuffer).getSubBlock(0, static_cast<size_t>(chunk));
-            auto lowUpBlock = osLow.processSamplesUp(lowBaseBlock);
-            engine.processCrush(upBlock.getChannelPointer(0), upBlock.getChannelPointer(1),
-                                osSamples,
-                                lowUpBlock.getChannelPointer(0), lowUpBlock.getChannelPointer(1));
-            os.processSamplesDown(chunkBlock);
-            osLow.processSamplesDown(lowBaseBlock);
+            if (settings.subProtect)
+            {
+                if (!prevOsSubProtect)
+                    osLow.reset();
+                auto lowUpBlock = osLow.processSamplesUp(lowBaseBlock);
+                engine.processCrush(upBlock.getChannelPointer(0), upBlock.getChannelPointer(1),
+                                    osSamples,
+                                    lowUpBlock.getChannelPointer(0), lowUpBlock.getChannelPointer(1));
+                os.processSamplesDown(chunkBlock);
+                osLow.processSamplesDown(lowBaseBlock);
+            }
+            else
+            {
+                lowBaseBlock.clear();
+                engine.processCrush(upBlock.getChannelPointer(0), upBlock.getChannelPointer(1),
+                                    osSamples,
+                                    nullptr, nullptr);
+                os.processSamplesDown(chunkBlock);
+            }
+            prevOsSubProtect = settings.subProtect;
             engine.processDynamics(buffer.getWritePointer(0) + offset,
                                    buffer.getWritePointer(1) + offset,
                                    lowBaseBuffer.getReadPointer(0),
@@ -1091,8 +1124,9 @@ void SDBlastAudioProcessor::setStateInformation(const void* data, int sizeInByte
         // setCurrentProgram(getCurrentProgram()) right after this
         // (getCurrentProgram() reports 0 for Custom). Guard the
         // first such call so it does not re-apply Default.
-        ignoreNextProgramZeroAfterRestore =
-            (savedPresetIndex.load(std::memory_order_relaxed) < 0);
+        ignoreNextProgramZeroAfterRestore.store(
+            savedPresetIndex.load(std::memory_order_relaxed) < 0,
+            std::memory_order_relaxed);
 
         // Macro link state. States saved before the link state was
         // stored have no properties and load with the link OFF.

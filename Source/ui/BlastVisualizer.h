@@ -55,11 +55,11 @@ public:
         const float lpfRes     = rawLpfRes->load(std::memory_order_relaxed);
         const float subBypass  = rawSubBypass->load(std::memory_order_relaxed);
         const bool  subProt    = rawSubProtect->load(std::memory_order_relaxed) > 0.5f;
-        const int   character  = static_cast<int>(rawCharacter->load(std::memory_order_relaxed));
-        const bool  bypassed   = rawBypass->load(std::memory_order_relaxed) > 0.5f;
-        const bool  thick      = rawThick->load(std::memory_order_relaxed) > 0.5f;
-        const bool  preDriveOn = processor.isWarmLinked() || processor.isHardLinked();
-        const double curSr     = (processor.getSampleRate() > 0.0) ? processor.getSampleRate() : 48000.0;
+        const int   character  = static_cast<int>(std::lround(rawCharacter->load(std::memory_order_relaxed)));
+        const bool bypassed   = rawBypass->load(std::memory_order_relaxed) > 0.5f;
+        const bool thick      = rawThick->load(std::memory_order_relaxed) > 0.5f;
+        const bool preDriveOn = processor.isWarmLinked() || processor.isHardLinked();
+        const double curSr    = (processor.getSampleRate() > 0.0) ? processor.getSampleRate() : 48000.0;
 
         float nextIn  = (rawIn > smoothInDb)   ? rawIn  : (smoothInDb * 0.72f + rawIn * 0.28f);
         float nextOut = (rawOut > smoothOutDb) ? rawOut : (smoothOutDb * 0.72f + rawOut * 0.28f);
@@ -127,46 +127,18 @@ public:
         const auto& pal = lookAndFeel.getCurrentPalette();
         const auto bounds = getLocalBounds().toFloat();
 
-        // All geometry below is in base-resolution pixels (visualizer
-        // base size 556x158 = 720x500 editor minus the 164 px sidebar
-        // and below the 158 px visualizer height) scaled by sx/sy for
-        // axis-aligned sizes and sc = min(sx, sy) for fonts, stroke
-        // widths and other uniform details. Without this the badge
-        // overlapped comboPreset at the minimum size (540x375) and
-        // the top strip covered the plot frame at the maximum size
-        // (1440x1000).
-        const float sx = bounds.getWidth() / 556.0f;
-        const float sy = bounds.getHeight() / 158.0f;
+        // Base size: 800x186 (full-width band 2 below the 42 px header).
+        const float sx = bounds.getWidth() / 800.0f;
+        const float sy = bounds.getHeight() / 186.0f;
         const float sc = juce::jmin(sx, sy);
 
-        // Header badge (top-left over top strip). Height floor
-        // 15 px and mono font with the 10.5 px floor (review D4:
-        // the badge was Audiowide 9.5 px). Text on the mainAccent
-        // fill is textMain (review D1); the bypassed grey fill
-        // keeps white text.
-        const float badgeH = juce::jmax(15.0f, 17.0f * sy);
-        const float badgeW = juce::jmin(124.0f * sx, bounds.getWidth() * 0.35f);
-        const auto badgeRect = juce::Rectangle<float>(bounds.getX() + 6.0f * sx, bounds.getY() + 5.0f * sy, badgeW, badgeH);
-        g.setColour(cachedBypassed ? pal.textDisabled : pal.mainAccent);
-        g.fillRoundedRectangle(badgeRect, badgeH * 0.5f);
-        g.setColour(cachedBypassed ? pal.textInverted : pal.textMain);
-        g.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.5f, 10.5f * sc)));
-        g.drawFittedText(cachedBypassed ? "BYPASSED" : "CRUSH & TONE",
-                         badgeRect.reduced(6.0f * sx, 0.0f).toNearestInt(),
-                         juce::Justification::centred, 1, 0.85f);
-
-        const auto content = juce::Rectangle<float>(bounds.getX() + 6.0f * sx, bounds.getY() + 28.0f * sy,
-                                                    bounds.getWidth() - 12.0f * sx,
-                                                    bounds.getHeight() - 34.0f * sy);
-        if (content.getWidth() <= 20.0f || content.getHeight() <= 20.0f)
+        const auto content = juce::Rectangle<float>(bounds.getX() + 12.0f * sx,
+                                                    bounds.getY() + 8.0f * sy,
+                                                    bounds.getWidth() - 24.0f * sx,
+                                                    bounds.getHeight() - 16.0f * sy);
+        if (content.getWidth() <= 40.0f || content.getHeight() <= 30.0f)
             return;
 
-        // Frame stroke width and edge snapping: frames are stroked
-        // on rectangles whose edges are snapped with snapForWidth,
-        // so axis-aligned frame lines sit on pixel centres or
-        // boundaries according to the actual scaled width. The
-        // cached curve paths are rebuilt from the same snapped
-        // rectangles, so paths and frames stay aligned.
         const float subW = sd::ui::strokeWidth(sd::ui::kLineSub, sc);
         auto snapRectEdges = [subW](juce::Rectangle<float> r)
         {
@@ -178,12 +150,6 @@ public:
         };
         auto strokeFrame = [&g, subW](juce::Rectangle<float> r)
         {
-            // Inset by half the stroke width before snapping so
-            // the whole frame stays inside the rectangle (the
-            // former drawRect semantics). Snapping the raw edges
-            // would centre the line on the edge and clip half of
-            // it; at small scales snapOdd(0) = -0.5 would nearly
-            // erase the left and top edges.
             r = r.reduced(subW * 0.5f);
             r.setX(sd::ui::snapForWidth(r.getX(), subW));
             r.setY(sd::ui::snapForWidth(r.getY(), subW));
@@ -194,11 +160,6 @@ public:
             g.strokePath(frame, sd::ui::decorStroke(subW));
         };
 
-        // Background grid hairlines (centre cross, identity
-        // diagonal, dB lines, sub-protect marker) are drawn as
-        // exactly one physical pixel: width 1.0f / renderScale
-        // with the line centre snapped in physical pixel space.
-        // They do not follow the kLineSub hierarchy.
         const float renderScale = juce::Component::getApproximateScaleFactorForComponent(this);
         const float hairW = 1.0f / juce::jmax(0.1f, renderScale);
         auto snapHairline = [hairW, renderScale](float v)
@@ -206,26 +167,26 @@ public:
             return sd::ui::snapForWidthScaled(v, hairW, renderScale);
         };
 
+        // Three-pane split: SHAPER (~37%) | TONE / LPF (~49%) | STATUS CARD (~14%).
         const float gap = 8.0f * sx;
-        const float curveW = std::floor(content.getWidth() * 0.36f);
-        auto curveRect = snapRectEdges(juce::Rectangle<float>(content.getX(), content.getY(), curveW, content.getHeight()));
-        auto toneRect  = snapRectEdges(juce::Rectangle<float>(curveRect.getRight() + gap, content.getY(),
-                                                              content.getRight() - (curveRect.getRight() + gap),
-                                                              content.getHeight()));
+        const float statusW = std::floor(content.getWidth() * 0.13f);
+        const float curveW  = std::floor(content.getWidth() * 0.37f);
+        auto curveRect  = snapRectEdges(juce::Rectangle<float>(content.getX(), content.getY(),
+                                                               curveW, content.getHeight()));
+        auto toneRect   = snapRectEdges(juce::Rectangle<float>(curveRect.getRight() + gap, content.getY(),
+                                                               content.getRight() - statusW - gap - (curveRect.getRight() + gap),
+                                                               content.getHeight()));
+        auto statusRect = snapRectEdges(juce::Rectangle<float>(toneRect.getRight() + gap, content.getY(),
+                                                               content.getRight() - (toneRect.getRight() + gap),
+                                                               content.getHeight()));
 
         if (curvePathDirty)
             rebuildCurvePath(curveRect);
         if (tonePathDirty)
             rebuildTonePath(toneRect);
 
-        // Zone D: 45-degree chamfer lines across the visualizer frame
-        // corners, with a 3.0 px via just outside each corner. The marks
-        // sit on the frame, clear of the curves and labels.
+        // Zone D: 45-degree chamfer lines across the outer band corners + vias.
         {
-            // Snap the content corners; the 45-degree chamfer
-            // endpoints derive from the snapped corners with equal
-            // offsets, so dx == dy holds, and the vias follow the
-            // snapped corners.
             const float cx0 = sd::ui::snapForWidth(content.getX(), subW);
             const float cy0 = sd::ui::snapForWidth(content.getY(), subW);
             const float cx1 = sd::ui::snapForWidth(content.getRight(), subW);
@@ -236,8 +197,8 @@ public:
                 g.drawLine(x0, y0, x1, y1, subW);
                 g.fillEllipse(vx - 1.5f * sc, vy - 1.5f * sc, 3.0f * sc, 3.0f * sc);
             };
-            chamfer(cx0 + 7.0f * sc, cy0, cx0, cy0 + 7.0f * sc, cx0 - 3.0f * sc, cy0 - 5.0f * sc);
-            chamfer(cx1 - 7.0f * sc, cy0, cx1, cy0 + 7.0f * sc, cx1 + 3.0f * sc, cy0 - 5.0f * sc);
+            chamfer(cx0 + 7.0f * sc, cy0, cx0, cy0 + 7.0f * sc, cx0 - 3.0f * sc, cy0 - 3.0f * sc);
+            chamfer(cx1 - 7.0f * sc, cy0, cx1, cy0 + 7.0f * sc, cx1 + 3.0f * sc, cy0 - 3.0f * sc);
             chamfer(cx0 + 7.0f * sc, cy1, cx0, cy1 - 7.0f * sc, cx0 - 3.0f * sc, cy1 + 3.0f * sc);
             chamfer(cx1 - 7.0f * sc, cy1, cx1, cy1 - 7.0f * sc, cx1 + 3.0f * sc, cy1 + 3.0f * sc);
         }
@@ -345,12 +306,20 @@ public:
                              juce::Justification::bottomLeft, pal.textDisabled);
             }
 
-            // Bottom strip inside right pane: IN / OUT / GR compact horizontal bars
-            const float thirdW = (meterRect.getWidth() - 8.0f * sx) / 3.0f;
-            auto drawMiniBar = [&](juce::Rectangle<float> r, const char* tag, float norm, juce::Colour col)
+            // Bottom strip inside center pane: IN / OUT / GR stacked horizontal bars
+            const float barGap = 2.0f * sy;
+            const float barH = juce::jmax(8.0f, (meterRect.getHeight() - barGap * 2.0f) / 3.0f);
+            const float tagW = juce::jmax(28.0f, 30.0f * sx);
+            auto drawMiniBar = [&](float by, const char* tag, float norm, juce::Colour col)
             {
-                r = snapRectEdges(r);
-                g.setColour(pal.subDecor);
+                const juce::Rectangle<float> tagRect(meterRect.getX(), by, tagW, barH);
+                g.setColour(cachedBypassed ? pal.textDisabled : pal.textMain);
+                g.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.5f, 10.5f * sc)));
+                g.drawText(tag, tagRect, juce::Justification::centredLeft, false);
+
+                auto r = snapRectEdges(juce::Rectangle<float>(meterRect.getX() + tagW, by,
+                                                              meterRect.getWidth() - tagW, barH));
+                g.setColour(pal.borderLine);
                 strokeFrame(r);
                 const float fillW = juce::jlimit(0.0f, 1.0f, norm) * (r.getWidth() - 2.0f * subW);
                 if (fillW > 0.5f)
@@ -358,18 +327,82 @@ public:
                     g.setColour(cachedBypassed ? pal.borderLine : col);
                     g.fillRect(r.getX() + subW, r.getY() + subW, fillW, r.getHeight() - 2.0f * subW);
                 }
-                g.setColour(cachedBypassed ? pal.textDisabled : pal.textMain);
-                g.setFont(lookAndFeel.monoFontPhysical(juce::jmax(10.5f, 10.5f * sc)));
-                g.drawText(tag, r.reduced(4.0f * sx, 0.0f), juce::Justification::centredLeft, false);
             };
 
             const float inNorm  = juce::jlimit(0.0f, 1.0f, (smoothInDb + 60.0f) / 60.0f);
             const float outNorm = juce::jlimit(0.0f, 1.0f, (smoothOutDb + 60.0f) / 60.0f);
             const float grNorm  = juce::jlimit(0.0f, 1.0f, smoothGrDb / 24.0f);
-            drawMiniBar(meterRect.withWidth(thirdW), "IN", inNorm, pal.subDecor.darker(0.2f));
-            drawMiniBar(meterRect.withX(meterRect.getX() + thirdW + 4.0f * sx).withWidth(thirdW), "OUT", outNorm, pal.mainAccent);
-            drawMiniBar(meterRect.withX(meterRect.getX() + (thirdW + 4.0f * sx) * 2.0f).withWidth(thirdW), "GR", grNorm,
+            drawMiniBar(meterRect.getY(), "IN", inNorm, pal.subDecor.darker(0.2f));
+            drawMiniBar(meterRect.getY() + barH + barGap, "OUT", outNorm, pal.mainAccent);
+            drawMiniBar(meterRect.getY() + (barH + barGap) * 2.0f, "GR", grNorm,
                         smoothGrDb > 12.0f ? pal.grHigh : pal.grMid);
+        }
+
+        // --- Right Pane: Stacked Status Card (MACRO / CHARACTER / W/H/C) ---
+        {
+            static const char* kCharacterNames[7] = { "Warm", "Punch", "Bright", "Hard", "Bitcrush", "Rectify", "Wavefold" };
+            g.setColour(pal.baseBg);
+            g.fillRect(statusRect);
+            g.setColour(pal.borderLine);
+            strokeFrame(statusRect);
+
+            const auto inner = statusRect.reduced(5.0f * sx, 6.0f * sy);
+            const float labelH = juce::jmax(12.0f, 13.0f * sy);
+            const float valH   = juce::jmax(16.0f, 18.0f * sy);
+            const float smallFont = juce::jmax(10.5f, 10.5f * sc);
+            const float midFont   = juce::jmax(10.5f, 12.5f * sc);
+            const auto mainTextCol = cachedBypassed ? pal.textDisabled : pal.textMain;
+
+            float cy = inner.getY() + 4.0f * sy;
+            // MACRO
+            g.setColour(pal.textDisabled);
+            g.setFont(lookAndFeel.monoFontPhysical(smallFont));
+            g.drawFittedText("MACRO", juce::Rectangle<float>(inner.getX(), cy, inner.getWidth(), labelH).toNearestInt(),
+                             juce::Justification::centred, 1, 0.85f);
+            cy += labelH;
+            g.setColour(mainTextCol);
+            g.setFont(lookAndFeel.monoFontPhysical(midFont));
+            g.drawFittedText(juce::String(static_cast<int>(std::lround(cachedMacro))) + "%",
+                             juce::Rectangle<float>(inner.getX(), cy, inner.getWidth(), valH).toNearestInt(),
+                             juce::Justification::centred, 1, 0.85f);
+            cy += valH + 4.0f * sy;
+
+            // Divider
+            g.setColour(pal.borderLine);
+            g.drawLine(inner.getX(), snapHairline(cy), inner.getRight(), snapHairline(cy), hairW);
+            cy += 6.0f * sy;
+
+            // CHARACTER
+            g.setColour(pal.textDisabled);
+            g.setFont(lookAndFeel.monoFontPhysical(smallFont));
+            g.drawFittedText("CHARACTER", juce::Rectangle<float>(inner.getX(), cy, inner.getWidth(), labelH).toNearestInt(),
+                             juce::Justification::centred, 1, 0.85f);
+            cy += labelH;
+            g.setColour(mainTextCol);
+            g.setFont(lookAndFeel.monoFontPhysical(midFont));
+            g.drawFittedText(kCharacterNames[juce::jlimit(0, 6, cachedChar)],
+                             juce::Rectangle<float>(inner.getX(), cy, inner.getWidth(), valH).toNearestInt(),
+                             juce::Justification::centred, 1, 0.80f);
+            cy += valH + 4.0f * sy;
+
+            // Divider
+            g.setColour(pal.borderLine);
+            g.drawLine(inner.getX(), snapHairline(cy), inner.getRight(), snapHairline(cy), hairW);
+            cy += 6.0f * sy;
+
+            // W / H / C compact 3-line effective readout
+            g.setColour(mainTextCol);
+            g.setFont(lookAndFeel.monoFontPhysical(smallFont));
+            const float effLineH = juce::jmax(13.0f, (inner.getBottom() - cy) / 3.0f);
+            auto drawEff = [&](const juce::String& s)
+            {
+                g.drawFittedText(s, juce::Rectangle<float>(inner.getX(), cy, inner.getWidth(), effLineH).toNearestInt(),
+                                 juce::Justification::centred, 1, 0.85f);
+                cy += effLineH;
+            };
+            drawEff("W" + juce::String(static_cast<int>(std::lround(cachedWarm))) + "%");
+            drawEff("H" + juce::String(static_cast<int>(std::lround(cachedHard))) + "%");
+            drawEff("C" + juce::String(static_cast<int>(std::lround(cachedComp))) + "%");
         }
     }
 
@@ -382,7 +415,7 @@ private:
     // stays aligned with the stroked frame.
     static float meterBarHeight(float sy) noexcept
     {
-        return juce::jmax(16.0f, 14.0f * sy);
+        return juce::jmax(34.0f, 38.0f * sy);
     }
 
     // Loop-invariant crush constants for evalTransfer(): the
@@ -484,9 +517,9 @@ private:
     void rebuildTonePath(const juce::Rectangle<float>& toneRect)
     {
         // Same trim as paint(): meterBarHeight(sy) + 4 * sy gap,
-        // with sy from the visualizer height (base 158).
-        const float sy = static_cast<float>(getHeight()) / 158.0f;
-        const float sc = juce::jmin(static_cast<float>(getWidth()) / 556.0f, sy);
+        // with sy from the visualizer height (base 186).
+        const float sy = static_cast<float>(getHeight()) / 186.0f;
+        const float sc = juce::jmin(static_cast<float>(getWidth()) / 800.0f, sy);
         const float subW = sd::ui::strokeWidth(sd::ui::kLineSub, sc);
         auto plotRect = toneRect.withTrimmedBottom(meterBarHeight(sy) + 4.0f * sy);
         // Same edge snapping as paint(), so the cached path aligns

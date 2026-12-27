@@ -164,17 +164,19 @@ private:
     void setupKnob(LabeledKnob& knob, const juce::String& paramId, const juce::String& name,
                    std::function<juce::String(double)> textFormatter = nullptr,
                    std::function<double(const juce::String&)> textParser = nullptr);
-    void rebuildSidebarDecorPath();
+    void rebuildDecorPaths();
 
     SDBlastAudioProcessor& audioProcessor;
     sdblast::RetroLookAndFeel lookAndFeel;
     sdblast::BlastVisualizer visualizer;
     juce::TooltipWindow tooltipWindow { this, 500 };
 
-    // Top strip (over the visualizer, right side): preset / A / B / RND / BYPASS
+    // Band 1: Slim orange header bar (Preset / A / B / Copy / PDC / RND / BYPASS)
     juce::ComboBox comboPreset;
     juce::TextButton btnA { "A" };
     juce::TextButton btnB { "B" };
+    juce::TextButton btnCopyAb { "Copy A>B" };
+    juce::Label lblPdc;
     juce::TextButton btnRandomize { "RND" };
     juce::TextButton btnBypass { "BYPASS" };
 
@@ -188,20 +190,17 @@ private:
     juce::TextButton btnThick { "THICK" };
     juce::TextButton btnAutoGain { "AG" };
 
-    // Knobs, in three sections:
-    // 1. CRUSH: Warm / Hard / LPF Cutoff / LPF Res
-    // 2. DYNAMICS: Comp Amount / Mix / Output (+ GR readout cell)
-    // 3. SUB & TONE: Sub Bypass / Input Drive / Macro (+ effective readout cell)
+    // Band 3 controls (signal-flow order: 1. INPUT / SUB -> 2. CRUSH -> 3. DYNAMICS)
     LabeledKnob knobWarm, knobHard, knobLpfCutoff, knobLpfRes;
     LabeledKnob knobComp, knobMix, knobOutput;
     LabeledKnob knobSubBypass, knobInput, knobMacro;
     juce::Label lblGr;
-    juce::Label lblEffective;
-    // Full readout-card cells (the labels sit in the lower part
-    // of these, below the caption reserve; paint() draws the
-    // card frame and caption from these rects).
     juce::Rectangle<int> grCardBounds;
-    juce::Rectangle<int> effCardBounds;
+
+    // Cached column bounds for paint() (set in resized())
+    juce::Rectangle<int> colBounds[3];
+    juce::Rectangle<int> headerRect;
+    juce::Rectangle<int> versionBadgeRect;
 
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> attachCharacter;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> attachOversampling;
@@ -215,52 +214,32 @@ private:
 
     // A/B active slot last shown (slots live in the processor).
     int lastAbSlot = -1;
-    uint64_t lastStateRestoreSeen = 0;
 
-    // Sidebar readout cache (updated by the timer, drawn by paint()).
-    float lastMacroVal = 30.0f;
-    int lastCharacterIdx = 0;
-    float lastWarmEff = 25.0f;
-    float lastHardEff = 0.0f;
-    float lastCompEff = 25.0f;
-    // "W25% H0% C25%" text for paint(), rebuilt by the timer
-    // only when an effective value changes (not per paint()).
-    juce::String cachedEffText { "W25% H0% C25%" };
-    // Sidebar width in pixels, set by resized() (paint() derives
-    // it locally); the timer repaints only this region.
-    int sidebarW_ = 164;
+    // Dynamic state caches for minimal repaints on idle
     bool lastBypassed = false;
     int lastLinkMask = -1;
     int lastGrTenths = -9999;
     int lastOutTenths = -9999;
-    int lastAgTenths = -9999;
-    int lastEffLinkMask = -1;
+    int lastPdcSamples = -1;
+    int lastTraceMask = -1;
 
-    // Cached sidebar decoration, split by fill colour and stroke
-    // width so the line hierarchy (kLineMain / kLineMid / kLineSub)
-    // is kept. Rebuilt in resized() only. The honeycomb rosette
-    // cells use their own fill / outline / inner-frame paths
-    // (review D3): accent cells subDecor, the rest white, outline
-    // and inner frame mainAccent. They are kept separate from
-    // decorMidStrokePath, which now carries only the diode
-    // symbols and circuit traces in white.
-    juce::Path decorRosetteAccentFillPath; // subDecor (accent cells)
-    juce::Path decorRosetteWhiteFillPath;  // textInverted (other cells)
-    juce::Path decorRosetteOutlinePath;    // mainAccent, kLineMid
-    juce::Path decorRosetteInnerPath;      // mainAccent, kLineSub
-    juce::Path decorLightFillPath;  // textInverted
-    juce::Path decorSubFillPath;    // subDecor
-    juce::Path decorMainStrokePath; // textInverted, kLineMain
-    juce::Path decorMidStrokePath;  // textInverted, kLineMid
-    juce::Path decorAuxStrokePath;  // textInverted, kLineSub
+    // Cached static geometry (rebuilt in resized() only)
+    juce::Path decorHeaderLinePath;
+    juce::Path decorFlow12Path;      // 1. INPUT / SUB -> 2. CRUSH
+    juce::Path decorFlow23Path;      // 2. CRUSH -> 3. DYNAMICS
+    juce::Path decorSubBypassPath;   // 1. INPUT / SUB -> bypass under 2. CRUSH -> 3. DYNAMICS
+    juce::Path decorMacroWarmPath;   // MACRO -> WARM link trace
+    juce::Path decorMacroHardPath;   // MACRO -> HARD link trace
+    juce::Path decorMacroCompPath;   // MACRO -> COMP link trace
+    juce::Path decorDiode12Path;
+    juce::Path decorDiode23Path;
+    juce::Path decorViasPath;
 
-    // Parameter pointers cached once in the constructor so the
-    // 30 Hz timer does not repeat APVTS ID lookups every frame
-    // (review B2). The APVTS owns the parameters for the whole
-    // processor lifetime, so the pointers stay valid.
+    // Cached parameter pointers (zero APVTS ID lookups in timer)
     juce::RangedAudioParameter* macroParam = nullptr;
     juce::RangedAudioParameter* characterParam = nullptr;
     std::atomic<float>* bypassRaw = nullptr;
+    std::atomic<float>* subProtectRaw = nullptr;
 
     // Set at the end of the constructor; resized() returns early until then.
     bool uiReady = false;

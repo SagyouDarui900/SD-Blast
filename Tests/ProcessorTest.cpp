@@ -160,6 +160,7 @@ void testNullMixZeroOversampled(int osChoice, const char* label, double freq)
         for (int i = 0; i < 512; ++i)
             outHist.push_back(buffer.getSample(0, i));
     }
+    proc.flushPendingAsyncUpdates();
     const int latency = proc.getLatencySamples();
     std::cout << "  Mix 0% (" << label << ", " << freq << " Hz): reported latency " << latency << " samples\n";
     CHECK(latency > 0);
@@ -218,6 +219,7 @@ void testNullMixZeroAll()
                 for (int i = 0; i < 512; ++i)
                     outHist.push_back(buffer.getSample(0, i));
             }
+            proc.flushPendingAsyncUpdates();
             const int latency = proc.getLatencySamples();
             if (osChoice == 0.0f)
                 CHECK(latency == 0);
@@ -417,6 +419,8 @@ void testLatencyValues()
         juce::MidiBuffer midi;
         buffer.clear();
         proc.processBlock(buffer, midi);
+        // Drain the AsyncUpdater latency update posted from processCommon().
+        proc.flushPendingAsyncUpdates();
         const int latency = proc.getLatencySamples();
         std::cout << "  latency " << c.label << ": " << latency << " samples (expected "
                   << c.expected << ")\n";
@@ -600,7 +604,7 @@ void testPresetApply()
     checkNear(getPlain(proc, "warm_drive"), 25.0f, 0.1f, "Default warm");
     checkNear(getPlain(proc, "mix"), 100.0f, 0.5f, "Default mix");
 
-    CHECK(SDBlastAudioProcessor::getNumPresets() == 12);
+    CHECK(SDBlastAudioProcessor::getNumPresets() == 14);
     CHECK(SDBlastAudioProcessor::getPresetName(0) == "Default");
     CHECK(SDBlastAudioProcessor::getPresetName(1) == "Warm Glue");
     CHECK(SDBlastAudioProcessor::getPresetName(2) == "Drum Punch");
@@ -610,6 +614,14 @@ void testPresetApply()
     CHECK(SDBlastAudioProcessor::getPresetName(6) == "Drum Smash");
     CHECK(SDBlastAudioProcessor::getPresetName(9) == "Acid Reso");
     CHECK(SDBlastAudioProcessor::getPresetName(11) == "Lo-Fi Crush");
+    CHECK(SDBlastAudioProcessor::getPresetName(12) == "Rectify Buzz");
+    CHECK(SDBlastAudioProcessor::getPresetName(13) == "Wavefold Grit");
+    SDBlastAudioProcessor::applyPreset(proc.getAPVTS(), 11);
+    checkNear(getPlain(proc, "character"), 4.0f, 0.01f, "Lo-Fi Crush character (Bitcrush)");
+    SDBlastAudioProcessor::applyPreset(proc.getAPVTS(), 12);
+    checkNear(getPlain(proc, "character"), 5.0f, 0.01f, "Rectify Buzz character (Rectify)");
+    SDBlastAudioProcessor::applyPreset(proc.getAPVTS(), 13);
+    checkNear(getPlain(proc, "character"), 6.0f, 0.01f, "Wavefold Grit character (Wavefold)");
     SDBlastAudioProcessor::applyPreset(proc.getAPVTS(), 5); // Gabber Kick
     proc.notePresetApplied();
     checkNear(getPlain(proc, "character"), 3.0f, 0.01f, "Gabber Kick character");
@@ -746,8 +758,8 @@ void testEditorLayoutAndRestore()
     auto editor = std::unique_ptr<juce::AudioProcessorEditor>(proc2.createEditor());
     CHECK(editor != nullptr);
 
-    // SD-Verb-style editor: 540x375 min, 720x500 base, fixed aspect, up to 1440x1000.
-    const int sizes[3][2] = { { 540, 375 }, { 720, 500 }, { 1440, 1000 } };
+    // 3-band layout: 640x384 min, 800x480 base, fixed 5:3 aspect, up to 1600x960.
+    const int sizes[3][2] = { { 640, 384 }, { 800, 480 }, { 1600, 960 } };
     for (int s = 0; s < 3; ++s)
     {
         const int w = sizes[s][0];
@@ -813,6 +825,7 @@ void testBypassLatencyAndLargeBlock()
         warmup.clear();
         juce::MidiBuffer midi;
         proc.processBlock(warmup, midi);
+        proc.flushPendingAsyncUpdates();
         const int latency = proc.getLatencySamples();
         CHECK(latency == 4);
 
@@ -857,6 +870,7 @@ void testBypassLatencyAndLargeBlock()
             for (int i = 0; i < 2048; ++i)
                 outHist.push_back(buffer.getSample(0, i));
         }
+        proc.flushPendingAsyncUpdates();
         const int latency = proc.getLatencySamples();
         float maxDiff = 0.0f;
         for (size_t n = 4096; n < outHist.size(); ++n)
@@ -961,6 +975,7 @@ void testHostBypassPdcAndCrossfade()
         warmup.clear();
         juce::MidiBuffer midi;
         proc.processBlock(warmup, midi);
+        proc.flushPendingAsyncUpdates();
         const int latency = proc.getLatencySamples();
         CHECK(latency == 4);
 
@@ -1005,6 +1020,7 @@ void testHostBypassPdcAndCrossfade()
             fillSinePhase(buffer, 0.5f, 1000.0, phase);
             proc.processBlock(buffer, midi);
         }
+        proc.flushPendingAsyncUpdates();
         const int latency = proc.getLatencySamples();
         setParam(proc, "bypass", 1.0f);
         std::vector<float> inHist, outHist;
@@ -1063,6 +1079,7 @@ void testHostBypassPdcAndCrossfade()
         runBlocks(4, false);
         runBlocks(4, true);
         const auto outAfter = runBlocks(4, false);
+        proc.flushPendingAsyncUpdates();
         const int latency = proc.getLatencySamples();
         const size_t outBase = inHist.size() - outAfter.size();
         float maxDiff = 0.0f;
