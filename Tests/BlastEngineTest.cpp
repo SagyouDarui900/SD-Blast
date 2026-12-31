@@ -76,6 +76,33 @@ sdblast::BlastSettings baseSettings()
     return s;
 }
 
+void testGrReleaseTimeConstant()
+{
+    // Review §3.2: the GR meter release is a 150 ms time constant, so
+    // the fall time must not depend on block size or sample rate.
+    // One time constant of audio (0.15 s = 6615 samples at 44.1 kHz)
+    // leaves 1/e of the peak.
+    checkNear(sdblast::grReleaseCoeff(6615, 44100.0), std::exp(-1.0f), 0.001f,
+              "one tau of samples leaves 1/e");
+    // Same total time split into small vs large blocks: 103 x 64
+    // samples (6592) vs 13 x 512 samples (6656) must agree closely.
+    float small = 1.0f, large = 1.0f;
+    for (int i = 0; i < 103; ++i)
+        small *= sdblast::grReleaseCoeff(64, 44100.0);
+    for (int i = 0; i < 13; ++i)
+        large *= sdblast::grReleaseCoeff(512, 44100.0);
+    std::cout << "  GR release after ~0.15 s: 64-sample blocks " << small
+              << ", 512-sample blocks " << large << " (target 1/e = 0.368)\n";
+    CHECK(std::abs(small - large) < 0.01f);
+    checkNear(small, std::exp(-1.0f), 0.02f, "small blocks decay to ~1/e");
+    checkNear(large, std::exp(-1.0f), 0.02f, "large blocks decay to ~1/e");
+    // Same 1 ms of audio at different sample rates must agree.
+    checkNear(sdblast::grReleaseCoeff(96, 96000.0),
+              sdblast::grReleaseCoeff(44, 44100.0), 1e-4f,
+              "1 ms at 96 kHz vs 44.1 kHz");
+    std::cout << "  [OK] GR meter release is a 150 ms time constant (block/SR independent)\n";
+}
+
 void testMacroTargets()
 {
     const auto warm = sdblast::macroTargets(0);
@@ -936,6 +963,7 @@ int main()
 {
     std::cout << "Running BlastEngineTest...\n";
     testMacroTargets();
+    testGrReleaseTimeConstant();
     testPreDriveAndLowWarm();
     testCompParams();
     testSilence();

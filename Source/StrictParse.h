@@ -127,6 +127,11 @@ inline double parseFreqValue(const std::string& text, double fallback)
     const std::string s = detail::trimAscii(text);
     if (s.empty())
         return fallback;
+    // Handle unit-less input as plain Hz first; otherwise
+    // tryParseDoubleWithSuffix(s, "kHz") accepts an empty suffix and
+    // would multiply plain Hz by 1000 (ported from the SD-Verb v1.6.3 fix).
+    if (auto v = tryParseDouble(s))
+        return *v;
     if (auto v = tryParseDoubleWithSuffix(s, "kHz"))
         return *v * 1000.0;
     if (auto v = tryParseDoubleWithSuffix(s, "k"))

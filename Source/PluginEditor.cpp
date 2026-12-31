@@ -2,9 +2,9 @@
 #include "StrictParse.h"
 #include <cmath>
 
-// Y2K flat high-contrast 3-band editor (800x480 base, fixed 5:3 aspect ratio,
-// min 640x384, max 1600x960):
-//   Band 1: Slim orange header (SD-Blast logo + v0.2.2 badge | Preset / A / B / Copy / PDC / RND / BYPASS)
+// Y2K flat high-contrast 3-band editor (800x450 base, fixed 16:9 aspect ratio,
+// min 640x360, max 1600x900):
+//   Band 1: Slim orange header (SD-Blast logo + v0.2.3 badge | Preset / A / B / Copy / PDC / RND / BYPASS)
 //   Band 2: Full-width 3-pane visualizer (SHAPER | TONE/LPF + IN/OUT/GR | STATUS CARD)
 //   Band 3: Signal-flow 3 columns (1. INPUT / SUB -> 2. CRUSH -> 3. DYNAMICS)
 //           connected by dynamic 45-degree PCB traces, diode symbols, vias, and Macro link lines.
@@ -13,10 +13,17 @@
 namespace
 {
 constexpr int kBaseWidth   = 800;
-constexpr int kBaseHeight  = 480;
+// Review §4.2: compressed 30 px from 480 (range 24-36 px). The knob
+// cells had 48-50 px of spare height in total; after compression
+// colH is 196 px and knobRow is 118 px (Col 1/2) / 110 px (Col 3),
+// so the slider (104 px / 96 px) still exceeds knob width + textbox
+// (70 px + 16 px / 75 px + 16 px). The bottom 20 px wiring lane and
+// the 16 px bottomPad are unchanged (§4.1), so the 45-degree PCB
+// bend keeps its geometry (topY and railY both move with the height).
+constexpr int kBaseHeight  = 450;
 constexpr int kHeaderH     = 42;
 constexpr int kVisHeight   = 186;
-constexpr const char* kVersionText = "v0.2.2";
+constexpr const char* kVersionText = "v0.2.3";
 
 std::function<double(const juce::String&)> makeStrictStandardParser(juce::Slider& slider, const char* suffix)
 {
@@ -267,8 +274,8 @@ SDBlastAudioProcessorEditor::SDBlastAudioProcessorEditor(SDBlastAudioProcessor& 
     if (auto* boundsConstrainer = getConstrainer())
     {
         boundsConstrainer->setFixedAspectRatio(static_cast<double>(kBaseWidth) / static_cast<double>(kBaseHeight));
-        boundsConstrainer->setMinimumSize(640, 384);
-        boundsConstrainer->setMaximumSize(1600, 960);
+        boundsConstrainer->setMinimumSize(640, 360);
+        boundsConstrainer->setMaximumSize(1600, 900);
     }
     setSize(kBaseWidth, kBaseHeight);
     startTimerHz(30);
@@ -727,7 +734,10 @@ void SDBlastAudioProcessorEditor::resized()
                                  .withTrimmedBottom(bottomPad)
                                  .reduced(juce::roundToInt(6.0f * sx), 0);
         auto lower = inner.removeFromBottom(ctrlRowH + juce::roundToInt(8.0f * sy));
-        lower = lower.withSizeKeepingCentre(juce::jmin(lower.getWidth(), juce::roundToInt(170.0f * sx)), ctrlRowH);
+        // Review §4.2: widened from 170 px to 220 px (column inner
+        // width is 272 px, so 26 px of slack remains on each side).
+        // No decor path runs through this area.
+        lower = lower.withSizeKeepingCentre(juce::jmin(lower.getWidth(), juce::roundToInt(220.0f * sx)), ctrlRowH);
         comboCharacter.setBounds(lower);
 
         auto knobRow = inner.withTrimmedBottom(juce::roundToInt(6.0f * sy));

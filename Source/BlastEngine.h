@@ -195,6 +195,18 @@ struct BlastSettings
     bool  applyMixAndOutput = true;
 };
 
+// GR meter release (review §3.2): the meter falls with a 150 ms time
+// constant, so the fall time does not depend on block size or sample
+// rate. Returns the per-block one-pole coefficient for a block of
+// numSamples at the dynamics-stage (base) rate: after one time
+// constant of audio the meter has fallen to 1/e of its peak.
+inline float grReleaseCoeff(int numSamples, double baseRate) noexcept
+{
+    constexpr float kGrReleaseSec = 0.15f;
+    return std::exp(-static_cast<float>(numSamples)
+                    / (kGrReleaseSec * static_cast<float>(baseRate)));
+}
+
 class BlastEngine
 {
 public:
@@ -841,9 +853,17 @@ public:
         }
 
         const float maxGrThisBlock = -20.0f * std::log10(std::max(minCompGainThisBlock, 1e-6f));
+        // Time-constant release (review §3.2): the old per-block 0.9f
+        // made the fall time ~6 ms at 64 samples / 96 kHz and ~440 ms
+        // at 2048 samples / 44.1 kHz. The rise stays immediate.
+        // BlastVisualizer.h has a second, UI-side smoothing stage
+        // (0.75f/0.25f one-pole, rise immediate); it is left as is
+        // because it only smooths the already time-based value and
+        // does not reintroduce block-size dependence.
+        const float grCoeff = grReleaseCoeff(numSamples, baseRate_);
         smoothedGrDb_ = (maxGrThisBlock > smoothedGrDb_)
             ? maxGrThisBlock
-            : smoothedGrDb_ * 0.9f + maxGrThisBlock * 0.1f;
+            : smoothedGrDb_ * grCoeff + maxGrThisBlock * (1.0f - grCoeff);
     }
 
     // In-place stereo processing at the base rate (1x). Runs the

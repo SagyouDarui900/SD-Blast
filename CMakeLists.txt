@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SD-Blast VERSION 0.2.2 LANGUAGES C CXX)
+project(SD-Blast VERSION 0.2.3 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -78,6 +78,19 @@ else()
     target_compile_options(BlastEngineTest PRIVATE -Wall -Wextra)
 endif()
 add_test(NAME BlastEngineTest COMMAND BlastEngineTest)
+
+# ------------------------------------------------------------------------------
+# StrictParse test (plain C++ executable, no JUCE dependency)
+# ------------------------------------------------------------------------------
+add_executable(StrictParseTest Tests/StrictParseTest.cpp)
+target_include_directories(StrictParseTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+target_compile_features(StrictParseTest PRIVATE cxx_std_20)
+if(MSVC)
+    target_compile_options(StrictParseTest PRIVATE /W4)
+else()
+    target_compile_options(StrictParseTest PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME StrictParseTest COMMAND StrictParseTest)
 
 # ------------------------------------------------------------------------------
 # Processor Test (full SDBlastAudioProcessor end-to-end verification,
